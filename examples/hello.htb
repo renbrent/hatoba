@@ -1,0 +1,6 @@
+# Hello world in Hatoba
+
+fn main() -> int:
+    let msg: str = "Hello, world!"
+    print(msg)
+    return 0

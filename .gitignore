@@ -1,0 +1,7 @@
+# Build artifacts
+hatoba
+src/*.o
+
+# Compiler output
+*.asm
+*.o
