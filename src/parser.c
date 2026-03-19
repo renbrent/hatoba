@@ -18,10 +18,6 @@ static Token *cur(Parser *p) {
     return &p->tokens[p->pos];
 }
 
-static Token *prev(Parser *p) {
-    return &p->tokens[p->pos - 1];
-}
-
 static int at(Parser *p, TokenType t) {
     return cur(p)->type == t;
 }

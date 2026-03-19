@@ -33,14 +33,6 @@ static char advance(Lexer *l) {
     return l->src[l->pos++];
 }
 
-static int match(Lexer *l, char expected) {
-    if (l->pos < l->len && l->src[l->pos] == expected) {
-        l->pos++;
-        return 1;
-    }
-    return 0;
-}
-
 static void push_tok(Lexer *l, TokenType type, const char *val) {
     if (l->tok_count >= l->tok_cap) {
         l->tok_cap = l->tok_cap ? l->tok_cap * 2 : 128;
