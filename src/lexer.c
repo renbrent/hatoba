@@ -1,0 +1,286 @@
+#include "lexer.h"
+#include <ctype.h>
+
+/* ------------------------------------------------------------------ */
+/*  Internal lexer state                                               */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *src;
+    int         len;
+    int         pos;
+    int         line;
+
+    /* indentation stack */
+    int indent_stack[256];
+    int indent_top;
+
+    /* output tokens (dynamic array) */
+    Token *tokens;
+    int    tok_count;
+    int    tok_cap;
+} Lexer;
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+static char peek(Lexer *l) {
+    return l->pos < l->len ? l->src[l->pos] : '\0';
+}
+
+static char advance(Lexer *l) {
+    return l->src[l->pos++];
+}
+
+static int match(Lexer *l, char expected) {
+    if (l->pos < l->len && l->src[l->pos] == expected) {
+        l->pos++;
+        return 1;
+    }
+    return 0;
+}
+
+static void push_tok(Lexer *l, TokenType type, const char *val) {
+    if (l->tok_count >= l->tok_cap) {
+        l->tok_cap = l->tok_cap ? l->tok_cap * 2 : 128;
+        l->tokens  = realloc(l->tokens, l->tok_cap * sizeof(Token));
+    }
+    Token *t = &l->tokens[l->tok_count++];
+    t->type  = type;
+    t->value = val ? str_dup(val) : NULL;
+    t->line  = l->line;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Keyword table                                                      */
+/* ------------------------------------------------------------------ */
+
+typedef struct { const char *kw; TokenType type; } Keyword;
+
+static const Keyword keywords[] = {
+    {"let",    TOK_LET},    {"fn",     TOK_FN},
+    {"return", TOK_RETURN}, {"if",     TOK_IF},
+    {"else",   TOK_ELSE},   {"while",  TOK_WHILE},
+    {"print",  TOK_PRINT},  {"true",   TOK_TRUE},
+    {"false",  TOK_FALSE},  {"and",    TOK_AND},
+    {"or",     TOK_OR},     {"not",    TOK_NOT},
+    {"int",    TOK_INT_TYPE}, {"str",  TOK_STR_TYPE},
+    {"bool",   TOK_BOOL_TYPE},
+    {NULL, 0}
+};
+
+/* ------------------------------------------------------------------ */
+/*  Scan one token (within a line — indentation already handled)       */
+/* ------------------------------------------------------------------ */
+
+static void scan_token(Lexer *l) {
+    /* skip spaces and tabs within a line */
+    while (peek(l) == ' ' || peek(l) == '\t') advance(l);
+
+    char c = peek(l);
+    if (c == '\0' || c == '\n' || c == '#') return;  /* end of line / comment */
+
+    /* string literal */
+    if (c == '"') {
+        advance(l);  /* opening quote */
+        int start = l->pos;
+        while (peek(l) != '"' && peek(l) != '\0' && peek(l) != '\n') advance(l);
+        if (peek(l) != '"') error(l->line, "unterminated string literal");
+        char *val = str_ndup(l->src + start, l->pos - start);
+        advance(l);  /* closing quote */
+        push_tok(l, TOK_STR_LIT, val);
+        free(val);
+        return;
+    }
+
+    /* integer literal */
+    if (isdigit(c)) {
+        int start = l->pos;
+        while (isdigit(peek(l))) advance(l);
+        char *val = str_ndup(l->src + start, l->pos - start);
+        push_tok(l, TOK_INT_LIT, val);
+        free(val);
+        return;
+    }
+
+    /* identifier or keyword */
+    if (isalpha(c) || c == '_') {
+        int start = l->pos;
+        while (isalnum(peek(l)) || peek(l) == '_') advance(l);
+        int len = l->pos - start;
+        char *word = str_ndup(l->src + start, len);
+
+        /* check keywords */
+        for (const Keyword *k = keywords; k->kw; k++) {
+            if (strcmp(word, k->kw) == 0) {
+                push_tok(l, k->type, NULL);
+                free(word);
+                return;
+            }
+        }
+        push_tok(l, TOK_IDENT, word);
+        free(word);
+        return;
+    }
+
+    /* two-character operators */
+    if (c == '-' && l->pos + 1 < l->len && l->src[l->pos + 1] == '>') {
+        advance(l); advance(l);
+        push_tok(l, TOK_ARROW, NULL); return;
+    }
+    if (c == '=' && l->pos + 1 < l->len && l->src[l->pos + 1] == '=') {
+        advance(l); advance(l);
+        push_tok(l, TOK_EQ, NULL); return;
+    }
+    if (c == '!' && l->pos + 1 < l->len && l->src[l->pos + 1] == '=') {
+        advance(l); advance(l);
+        push_tok(l, TOK_NEQ, NULL); return;
+    }
+    if (c == '<' && l->pos + 1 < l->len && l->src[l->pos + 1] == '=') {
+        advance(l); advance(l);
+        push_tok(l, TOK_LEQ, NULL); return;
+    }
+    if (c == '>' && l->pos + 1 < l->len && l->src[l->pos + 1] == '=') {
+        advance(l); advance(l);
+        push_tok(l, TOK_GEQ, NULL); return;
+    }
+
+    /* single-character tokens */
+    advance(l);
+    switch (c) {
+        case '+': push_tok(l, TOK_PLUS, NULL);    break;
+        case '-': push_tok(l, TOK_MINUS, NULL);    break;
+        case '*': push_tok(l, TOK_STAR, NULL);     break;
+        case '/': push_tok(l, TOK_SLASH, NULL);    break;
+        case '%': push_tok(l, TOK_PERCENT, NULL);  break;
+        case '=': push_tok(l, TOK_ASSIGN, NULL);   break;
+        case '<': push_tok(l, TOK_LT, NULL);       break;
+        case '>': push_tok(l, TOK_GT, NULL);       break;
+        case '(': push_tok(l, TOK_LPAREN, NULL);   break;
+        case ')': push_tok(l, TOK_RPAREN, NULL);   break;
+        case ':': push_tok(l, TOK_COLON, NULL);    break;
+        case ',': push_tok(l, TOK_COMMA, NULL);    break;
+        default:
+            error(l->line, "unexpected character: '%c'", c);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Main lexer loop — processes line-by-line for indentation           */
+/* ------------------------------------------------------------------ */
+
+TokenArray lex(const char *source) {
+    Lexer l = {0};
+    l.src = source;
+    l.len = strlen(source);
+    l.pos = 0;
+    l.line = 1;
+    l.indent_stack[0] = 0;
+    l.indent_top = 0;
+
+    while (l.pos < l.len) {
+        /* ---- count leading spaces on this line ---- */
+        int indent = 0;
+        while (peek(&l) == ' ')  { advance(&l); indent++; }
+        while (peek(&l) == '\t') { advance(&l); indent += 4; }
+
+        /* blank line or comment-only line → skip */
+        if (peek(&l) == '\n') { l.line++; advance(&l); continue; }
+        if (peek(&l) == '#') {
+            while (peek(&l) != '\n' && peek(&l) != '\0') advance(&l);
+            if (peek(&l) == '\n') { l.line++; advance(&l); }
+            continue;
+        }
+        if (peek(&l) == '\0') break;
+
+        /* ---- emit INDENT / DEDENT tokens ---- */
+        int cur = l.indent_stack[l.indent_top];
+        if (indent > cur) {
+            l.indent_stack[++l.indent_top] = indent;
+            push_tok(&l, TOK_INDENT, NULL);
+        } else {
+            while (indent < l.indent_stack[l.indent_top]) {
+                l.indent_top--;
+                push_tok(&l, TOK_DEDENT, NULL);
+            }
+            if (indent != l.indent_stack[l.indent_top])
+                error(l.line, "inconsistent indentation");
+        }
+
+        /* ---- tokenize the rest of the line ---- */
+        while (peek(&l) != '\n' && peek(&l) != '\0' && peek(&l) != '#') {
+            scan_token(&l);
+        }
+
+        /* skip inline comment */
+        if (peek(&l) == '#') {
+            while (peek(&l) != '\n' && peek(&l) != '\0') advance(&l);
+        }
+
+        push_tok(&l, TOK_NEWLINE, NULL);
+        if (peek(&l) == '\n') { l.line++; advance(&l); }
+    }
+
+    /* close remaining indentation levels */
+    while (l.indent_top > 0) {
+        l.indent_top--;
+        push_tok(&l, TOK_DEDENT, NULL);
+    }
+
+    push_tok(&l, TOK_EOF, NULL);
+
+    TokenArray result;
+    result.tokens = l.tokens;
+    result.count  = l.tok_count;
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Debug helper                                                       */
+/* ------------------------------------------------------------------ */
+
+const char *token_name(TokenType t) {
+    switch (t) {
+        case TOK_LET:       return "let";
+        case TOK_FN:        return "fn";
+        case TOK_RETURN:    return "return";
+        case TOK_IF:        return "if";
+        case TOK_ELSE:      return "else";
+        case TOK_WHILE:     return "while";
+        case TOK_PRINT:     return "print";
+        case TOK_TRUE:      return "true";
+        case TOK_FALSE:     return "false";
+        case TOK_AND:       return "and";
+        case TOK_OR:        return "or";
+        case TOK_NOT:       return "not";
+        case TOK_INT_TYPE:  return "int";
+        case TOK_STR_TYPE:  return "str";
+        case TOK_BOOL_TYPE: return "bool";
+        case TOK_IDENT:     return "IDENT";
+        case TOK_INT_LIT:   return "INT";
+        case TOK_STR_LIT:   return "STRING";
+        case TOK_PLUS:      return "+";
+        case TOK_MINUS:     return "-";
+        case TOK_STAR:      return "*";
+        case TOK_SLASH:     return "/";
+        case TOK_PERCENT:   return "%";
+        case TOK_EQ:        return "==";
+        case TOK_NEQ:       return "!=";
+        case TOK_LT:        return "<";
+        case TOK_GT:        return ">";
+        case TOK_LEQ:       return "<=";
+        case TOK_GEQ:       return ">=";
+        case TOK_ASSIGN:    return "=";
+        case TOK_LPAREN:    return "(";
+        case TOK_RPAREN:    return ")";
+        case TOK_COLON:     return ":";
+        case TOK_COMMA:     return ",";
+        case TOK_ARROW:     return "->";
+        case TOK_NEWLINE:   return "NEWLINE";
+        case TOK_INDENT:    return "INDENT";
+        case TOK_DEDENT:    return "DEDENT";
+        case TOK_EOF:       return "EOF";
+    }
+    return "?";
+}

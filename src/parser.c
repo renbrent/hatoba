@@ -1,0 +1,436 @@
+#include "parser.h"
+
+/* ------------------------------------------------------------------ */
+/*  Parser state                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    Token *tokens;
+    int    count;
+    int    pos;
+} Parser;
+
+/* ------------------------------------------------------------------ */
+/*  Helpers                                                            */
+/* ------------------------------------------------------------------ */
+
+static Token *cur(Parser *p) {
+    return &p->tokens[p->pos];
+}
+
+static Token *prev(Parser *p) {
+    return &p->tokens[p->pos - 1];
+}
+
+static int at(Parser *p, TokenType t) {
+    return cur(p)->type == t;
+}
+
+static Token *eat(Parser *p, TokenType t) {
+    if (cur(p)->type != t)
+        error(cur(p)->line, "expected '%s', got '%s'",
+              token_name(t), token_name(cur(p)->type));
+    return &p->tokens[p->pos++];
+}
+
+static int match_tok(Parser *p, TokenType t) {
+    if (at(p, t)) { p->pos++; return 1; }
+    return 0;
+}
+
+static void skip_newlines(Parser *p) {
+    while (at(p, TOK_NEWLINE)) p->pos++;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Forward declarations                                               */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_expr(Parser *p);
+static Node *parse_stmt(Parser *p);
+static Node *parse_block(Parser *p);
+
+/* ------------------------------------------------------------------ */
+/*  Type parsing                                                       */
+/* ------------------------------------------------------------------ */
+
+static HtbType parse_type(Parser *p) {
+    if (match_tok(p, TOK_INT_TYPE))  return TYPE_INT;
+    if (match_tok(p, TOK_STR_TYPE))  return TYPE_STR;
+    if (match_tok(p, TOK_BOOL_TYPE)) return TYPE_BOOL;
+    error(cur(p)->line, "expected type name, got '%s'", token_name(cur(p)->type));
+    return TYPE_VOID; /* unreachable */
+}
+
+/* ------------------------------------------------------------------ */
+/*  Expression parsing  (precedence climbing)                          */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_primary(Parser *p) {
+    int line = cur(p)->line;
+
+    /* integer literal */
+    if (at(p, TOK_INT_LIT)) {
+        Token *t = eat(p, TOK_INT_LIT);
+        Node *n = new_node(NODE_INT_LIT, line);
+        n->int_lit.value = atoll(t->value);
+        return n;
+    }
+
+    /* string literal */
+    if (at(p, TOK_STR_LIT)) {
+        Token *t = eat(p, TOK_STR_LIT);
+        Node *n = new_node(NODE_STR_LIT, line);
+        n->str_lit.value = str_dup(t->value);
+        return n;
+    }
+
+    /* boolean literal */
+    if (at(p, TOK_TRUE) || at(p, TOK_FALSE)) {
+        int val = at(p, TOK_TRUE) ? 1 : 0;
+        p->pos++;
+        Node *n = new_node(NODE_BOOL_LIT, line);
+        n->bool_lit.value = val;
+        return n;
+    }
+
+    /* identifier or function call */
+    if (at(p, TOK_IDENT)) {
+        Token *t = eat(p, TOK_IDENT);
+        char *name = str_dup(t->value);
+
+        /* function call: IDENT '(' args ')' */
+        if (at(p, TOK_LPAREN)) {
+            eat(p, TOK_LPAREN);
+            Node **args = NULL;
+            int argc = 0, cap = 0;
+            if (!at(p, TOK_RPAREN)) {
+                do {
+                    if (argc >= cap) {
+                        cap = cap ? cap * 2 : 4;
+                        args = realloc(args, cap * sizeof(Node *));
+                    }
+                    args[argc++] = parse_expr(p);
+                } while (match_tok(p, TOK_COMMA));
+            }
+            eat(p, TOK_RPAREN);
+            Node *n = new_node(NODE_CALL_EXPR, line);
+            n->call.name      = name;
+            n->call.args      = args;
+            n->call.arg_count = argc;
+            return n;
+        }
+
+        Node *n = new_node(NODE_IDENT, line);
+        n->ident.name = name;
+        return n;
+    }
+
+    /* parenthesised expression */
+    if (match_tok(p, TOK_LPAREN)) {
+        Node *n = parse_expr(p);
+        eat(p, TOK_RPAREN);
+        return n;
+    }
+
+    error(line, "unexpected token '%s' in expression", token_name(cur(p)->type));
+    return NULL; /* unreachable */
+}
+
+/* unary: ('-' | 'not') unary | primary */
+static Node *parse_unary(Parser *p) {
+    int line = cur(p)->line;
+    if (at(p, TOK_MINUS) || at(p, TOK_NOT)) {
+        int op = cur(p)->type;
+        p->pos++;
+        Node *n = new_node(NODE_UNARY_EXPR, line);
+        n->unary.op      = op;
+        n->unary.operand = parse_unary(p);
+        return n;
+    }
+    return parse_primary(p);
+}
+
+/* multiplication: unary (('*' | '/' | '%') unary)* */
+static Node *parse_multiplication(Parser *p) {
+    Node *left = parse_unary(p);
+    while (at(p, TOK_STAR) || at(p, TOK_SLASH) || at(p, TOK_PERCENT)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_unary(p);
+        left = n;
+    }
+    return left;
+}
+
+/* addition: multiplication (('+' | '-') multiplication)* */
+static Node *parse_addition(Parser *p) {
+    Node *left = parse_multiplication(p);
+    while (at(p, TOK_PLUS) || at(p, TOK_MINUS)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_multiplication(p);
+        left = n;
+    }
+    return left;
+}
+
+/* comparison: addition (('==' | '!=' | '<' | '>' | '<=' | '>=') addition)? */
+static Node *parse_comparison(Parser *p) {
+    Node *left = parse_addition(p);
+    if (at(p, TOK_EQ) || at(p, TOK_NEQ) ||
+        at(p, TOK_LT) || at(p, TOK_GT)  ||
+        at(p, TOK_LEQ)|| at(p, TOK_GEQ)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_addition(p);
+        return n;
+    }
+    return left;
+}
+
+/* expr: comparison (('and' | 'or') comparison)* */
+static Node *parse_expr(Parser *p) {
+    Node *left = parse_comparison(p);
+    while (at(p, TOK_AND) || at(p, TOK_OR)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_comparison(p);
+        left = n;
+    }
+    return left;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Block                                                              */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_block(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_INDENT);
+    Node **stmts = NULL;
+    int count = 0, cap = 0;
+
+    while (!at(p, TOK_DEDENT) && !at(p, TOK_EOF)) {
+        skip_newlines(p);
+        if (at(p, TOK_DEDENT) || at(p, TOK_EOF)) break;
+        if (count >= cap) {
+            cap = cap ? cap * 2 : 8;
+            stmts = realloc(stmts, cap * sizeof(Node *));
+        }
+        stmts[count++] = parse_stmt(p);
+    }
+    eat(p, TOK_DEDENT);
+
+    Node *n = new_node(NODE_BLOCK, line);
+    n->block.stmts = stmts;
+    n->block.count = count;
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Statements                                                         */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_var_decl(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_LET);
+    char *name = str_dup(eat(p, TOK_IDENT)->value);
+    eat(p, TOK_COLON);
+    HtbType dt = parse_type(p);
+    eat(p, TOK_ASSIGN);
+    Node *init = parse_expr(p);
+    eat(p, TOK_NEWLINE);
+
+    Node *n = new_node(NODE_VAR_DECL, line);
+    n->var_decl.name      = name;
+    n->var_decl.decl_type = dt;
+    n->var_decl.init      = init;
+    return n;
+}
+
+static Node *parse_if_stmt(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_IF);
+    Node *cond = parse_expr(p);
+    eat(p, TOK_COLON);
+    eat(p, TOK_NEWLINE);
+    Node *then_b = parse_block(p);
+    Node *else_b = NULL;
+
+    skip_newlines(p);
+    if (at(p, TOK_ELSE)) {
+        eat(p, TOK_ELSE);
+        eat(p, TOK_COLON);
+        eat(p, TOK_NEWLINE);
+        else_b = parse_block(p);
+    }
+
+    Node *n = new_node(NODE_IF_STMT, line);
+    n->if_stmt.cond       = cond;
+    n->if_stmt.then_block = then_b;
+    n->if_stmt.else_block = else_b;
+    return n;
+}
+
+static Node *parse_while_stmt(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_WHILE);
+    Node *cond = parse_expr(p);
+    eat(p, TOK_COLON);
+    eat(p, TOK_NEWLINE);
+    Node *body = parse_block(p);
+
+    Node *n = new_node(NODE_WHILE_STMT, line);
+    n->while_stmt.cond = cond;
+    n->while_stmt.body = body;
+    return n;
+}
+
+static Node *parse_return_stmt(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_RETURN);
+    Node *val = parse_expr(p);
+    eat(p, TOK_NEWLINE);
+
+    Node *n = new_node(NODE_RETURN_STMT, line);
+    n->return_stmt.value = val;
+    return n;
+}
+
+static Node *parse_print_stmt(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_PRINT);
+    eat(p, TOK_LPAREN);
+    Node *val = parse_expr(p);
+    eat(p, TOK_RPAREN);
+    eat(p, TOK_NEWLINE);
+
+    Node *n = new_node(NODE_PRINT_STMT, line);
+    n->print_stmt.value = val;
+    return n;
+}
+
+/* assign or expr-statement (function call) */
+static Node *parse_assign_or_expr(Parser *p) {
+    int line = cur(p)->line;
+
+    /* look ahead: IDENT '=' → assignment */
+    if (at(p, TOK_IDENT) && p->pos + 1 < p->count &&
+        p->tokens[p->pos + 1].type == TOK_ASSIGN) {
+        char *name = str_dup(eat(p, TOK_IDENT)->value);
+        eat(p, TOK_ASSIGN);
+        Node *val = parse_expr(p);
+        eat(p, TOK_NEWLINE);
+
+        Node *n = new_node(NODE_ASSIGN, line);
+        n->assign.name  = name;
+        n->assign.value = val;
+        return n;
+    }
+
+    /* otherwise it's an expression statement (e.g. function call) */
+    Node *expr = parse_expr(p);
+    eat(p, TOK_NEWLINE);
+
+    Node *n = new_node(NODE_EXPR_STMT, line);
+    n->expr_stmt.expr = expr;
+    return n;
+}
+
+static Node *parse_stmt(Parser *p) {
+    skip_newlines(p);
+    switch (cur(p)->type) {
+        case TOK_LET:    return parse_var_decl(p);
+        case TOK_IF:     return parse_if_stmt(p);
+        case TOK_WHILE:  return parse_while_stmt(p);
+        case TOK_RETURN: return parse_return_stmt(p);
+        case TOK_PRINT:  return parse_print_stmt(p);
+        default:         return parse_assign_or_expr(p);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Function declaration                                               */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_func_decl(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_FN);
+    char *name = str_dup(eat(p, TOK_IDENT)->value);
+    eat(p, TOK_LPAREN);
+
+    Param *params = NULL;
+    int pc = 0, pcap = 0;
+    if (!at(p, TOK_RPAREN)) {
+        do {
+            if (pc >= pcap) {
+                pcap = pcap ? pcap * 2 : 4;
+                params = realloc(params, pcap * sizeof(Param));
+            }
+            params[pc].name = str_dup(eat(p, TOK_IDENT)->value);
+            eat(p, TOK_COLON);
+            params[pc].type = parse_type(p);
+            pc++;
+        } while (match_tok(p, TOK_COMMA));
+    }
+    eat(p, TOK_RPAREN);
+    eat(p, TOK_ARROW);
+    HtbType ret = parse_type(p);
+    eat(p, TOK_COLON);
+    eat(p, TOK_NEWLINE);
+    Node *body = parse_block(p);
+
+    Node *n = new_node(NODE_FUNC_DECL, line);
+    n->func_decl.name        = name;
+    n->func_decl.params      = params;
+    n->func_decl.param_count = pc;
+    n->func_decl.return_type = ret;
+    n->func_decl.body        = body;
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Program (top level)                                                */
+/* ------------------------------------------------------------------ */
+
+Node *parse(TokenArray tokens) {
+    Parser p = { tokens.tokens, tokens.count, 0 };
+
+    Node **decls = NULL;
+    int count = 0, cap = 0;
+
+    skip_newlines(&p);
+    while (!at(&p, TOK_EOF)) {
+        if (count >= cap) {
+            cap = cap ? cap * 2 : 8;
+            decls = realloc(decls, cap * sizeof(Node *));
+        }
+        if (at(&p, TOK_FN))
+            decls[count++] = parse_func_decl(&p);
+        else
+            decls[count++] = parse_stmt(&p);
+        skip_newlines(&p);
+    }
+
+    Node *prog = new_node(NODE_PROGRAM, 1);
+    prog->program.decls = decls;
+    prog->program.count = count;
+    return prog;
+}

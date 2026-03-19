@@ -1,0 +1,143 @@
+#ifndef AST_H
+#define AST_H
+
+#include "util.h"
+
+/* ------------------------------------------------------------------ */
+/*  Hatoba types                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    TYPE_VOID,
+    TYPE_INT,
+    TYPE_STR,
+    TYPE_BOOL
+} HtbType;
+
+static inline const char *type_name(HtbType t) {
+    switch (t) {
+        case TYPE_INT:  return "int";
+        case TYPE_STR:  return "str";
+        case TYPE_BOOL: return "bool";
+        case TYPE_VOID: return "void";
+    }
+    return "?";
+}
+
+/* ------------------------------------------------------------------ */
+/*  AST node kinds                                                     */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    NODE_PROGRAM,
+    NODE_FUNC_DECL,
+    NODE_BLOCK,
+    NODE_VAR_DECL,
+    NODE_ASSIGN,
+    NODE_IF_STMT,
+    NODE_WHILE_STMT,
+    NODE_RETURN_STMT,
+    NODE_PRINT_STMT,
+    NODE_EXPR_STMT,
+    NODE_BINARY_EXPR,
+    NODE_UNARY_EXPR,
+    NODE_INT_LIT,
+    NODE_STR_LIT,
+    NODE_BOOL_LIT,
+    NODE_IDENT,
+    NODE_CALL_EXPR
+} NodeKind;
+
+/* ------------------------------------------------------------------ */
+/*  Function parameter                                                 */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char    *name;
+    HtbType  type;
+} Param;
+
+/* ------------------------------------------------------------------ */
+/*  AST node (tagged union)                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct Node Node;
+
+struct Node {
+    NodeKind kind;
+    HtbType  type;   /* filled in by semantic pass; TYPE_VOID initially */
+    int      line;
+
+    union {
+        /* NODE_PROGRAM */
+        struct { Node **decls; int count; } program;
+
+        /* NODE_FUNC_DECL */
+        struct {
+            char    *name;
+            Param   *params;
+            int      param_count;
+            HtbType  return_type;
+            Node    *body;          /* Block */
+        } func_decl;
+
+        /* NODE_BLOCK */
+        struct { Node **stmts; int count; } block;
+
+        /* NODE_VAR_DECL */
+        struct { char *name; HtbType decl_type; Node *init; } var_decl;
+
+        /* NODE_ASSIGN */
+        struct { char *name; Node *value; } assign;
+
+        /* NODE_IF_STMT */
+        struct { Node *cond; Node *then_block; Node *else_block; } if_stmt;
+
+        /* NODE_WHILE_STMT */
+        struct { Node *cond; Node *body; } while_stmt;
+
+        /* NODE_RETURN_STMT */
+        struct { Node *value; } return_stmt;
+
+        /* NODE_PRINT_STMT */
+        struct { Node *value; } print_stmt;
+
+        /* NODE_EXPR_STMT */
+        struct { Node *expr; } expr_stmt;
+
+        /* NODE_BINARY_EXPR */
+        struct { int op; Node *left; Node *right; } binary;
+
+        /* NODE_UNARY_EXPR */
+        struct { int op; Node *operand; } unary;
+
+        /* NODE_INT_LIT */
+        struct { int64_t value; } int_lit;
+
+        /* NODE_STR_LIT */
+        struct { char *value; } str_lit;
+
+        /* NODE_BOOL_LIT */
+        struct { int value; } bool_lit;
+
+        /* NODE_IDENT */
+        struct { char *name; } ident;
+
+        /* NODE_CALL_EXPR */
+        struct { char *name; Node **args; int arg_count; } call;
+    };
+};
+
+/* ------------------------------------------------------------------ */
+/*  Node constructors (inline)                                         */
+/* ------------------------------------------------------------------ */
+
+static inline Node *new_node(NodeKind kind, int line) {
+    Node *n = calloc(1, sizeof(Node));
+    n->kind = kind;
+    n->type = TYPE_VOID;
+    n->line = line;
+    return n;
+}
+
+#endif
