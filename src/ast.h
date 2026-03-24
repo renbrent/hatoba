@@ -7,19 +7,54 @@
 /*  Hatoba types                                                       */
 /* ------------------------------------------------------------------ */
 
+/* TypeKind replaces the old flat HtbType enum.  The HtbType struct wraps
+   it so that compound types (like arrays) can recursively reference
+   their element type.  Scalar types just have kind + NULL elem. */
 typedef enum {
     TYPE_VOID,
     TYPE_INT,
     TYPE_STR,
-    TYPE_BOOL
-} HtbType;
+    TYPE_BOOL,
+    TYPE_ARRAY
+} TypeKind;
 
+typedef struct HtbType HtbType;
+struct HtbType {
+    TypeKind  kind;
+    HtbType  *elem;   /* non-NULL only for TYPE_ARRAY */
+};
+
+/* Construct a scalar type (int, str, bool, void). */
+static inline HtbType make_type(TypeKind k) {
+    return (HtbType){k, NULL};
+}
+
+/* Construct an array type.  Heap-allocates a copy of `elem`. */
+static inline HtbType make_array_type(HtbType elem) {
+    HtbType *e = malloc(sizeof(HtbType));
+    *e = elem;
+    return (HtbType){TYPE_ARRAY, e};
+}
+
+/* Recursive structural equality.  Two types are equal if their kind
+   matches, and for arrays, the element types also match. */
+static inline int type_eq(HtbType a, HtbType b) {
+    if (a.kind != b.kind) return 0;
+    if (a.kind == TYPE_ARRAY) return type_eq(*a.elem, *b.elem);
+    return 1;
+}
+
+/* Human-readable type name.  Uses a static buffer for compound types. */
 static inline const char *type_name(HtbType t) {
-    switch (t) {
-        case TYPE_INT:  return "int";
-        case TYPE_STR:  return "str";
-        case TYPE_BOOL: return "bool";
-        case TYPE_VOID: return "void";
+    static char buf[64];
+    switch (t.kind) {
+        case TYPE_INT:   return "int";
+        case TYPE_STR:   return "str";
+        case TYPE_BOOL:  return "bool";
+        case TYPE_VOID:  return "void";
+        case TYPE_ARRAY:
+            snprintf(buf, sizeof(buf), "%s[]", type_name(*t.elem));
+            return buf;
     }
     return "?";
 }
@@ -34,6 +69,7 @@ typedef enum {
     NODE_BLOCK,
     NODE_VAR_DECL,
     NODE_ASSIGN,
+    NODE_INDEX_ASSIGN,
     NODE_IF_STMT,
     NODE_WHILE_STMT,
     NODE_FOR_STMT,
@@ -48,7 +84,9 @@ typedef enum {
     NODE_STR_LIT,
     NODE_BOOL_LIT,
     NODE_IDENT,
-    NODE_CALL_EXPR
+    NODE_CALL_EXPR,
+    NODE_ARRAY_LIT,
+    NODE_INDEX_EXPR
 } NodeKind;
 
 /* ------------------------------------------------------------------ */
@@ -93,6 +131,9 @@ struct Node {
         /* NODE_ASSIGN */
         struct { char *name; Node *value; } assign;
 
+        /* NODE_INDEX_ASSIGN: arr[idx] = value */
+        struct { Node *array; Node *idx; Node *value; } index_assign;
+
         /* NODE_IF_STMT */
         struct { Node *cond; Node *then_block; Node *else_block; } if_stmt;
 
@@ -133,6 +174,12 @@ struct Node {
 
         /* NODE_CALL_EXPR */
         struct { char *name; Node **args; int arg_count; } call;
+
+        /* NODE_ARRAY_LIT: [expr, expr, ...] */
+        struct { Node **elems; int count; } array_lit;
+
+        /* NODE_INDEX_EXPR: array[index] */
+        struct { Node *array; Node *idx; } index;
     };
 };
 
@@ -143,7 +190,7 @@ struct Node {
 static inline Node *new_node(NodeKind kind, int line) {
     Node *n = calloc(1, sizeof(Node));
     n->kind = kind;
-    n->type = TYPE_VOID;
+    /* n->type is zero-initialized by calloc: kind=TYPE_VOID, elem=NULL */
     n->line = line;
     return n;
 }

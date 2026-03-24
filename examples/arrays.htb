@@ -1,0 +1,24 @@
+# Tests Phase 1C features: array literals, indexing, len(), index assignment
+
+fn sum_array(arr: int[], size: int) -> int:
+    let total: int = 0
+    for i in range(0, size):
+        total = total + arr[i]
+    return total
+
+fn main() -> int:
+    let nums: int[] = [10, 20, 30, 40, 50]
+    print(len(nums))
+    print(nums[0])
+    print(nums[2])
+    print(nums[4])
+
+    nums[2] = 99
+    print(nums[2])
+
+    print(sum_array(nums, len(nums)))
+
+    let flags: bool[] = [true, false, true]
+    print(len(flags))
+
+    return 0

@@ -154,6 +154,8 @@ static void scan_token(Lexer *l) {
         case '>': push_tok(l, TOK_GT, NULL);       break;
         case '(': push_tok(l, TOK_LPAREN, NULL);   break;
         case ')': push_tok(l, TOK_RPAREN, NULL);   break;
+        case '[': push_tok(l, TOK_LBRACKET, NULL); break;
+        case ']': push_tok(l, TOK_RBRACKET, NULL); break;
         case ':': push_tok(l, TOK_COLON, NULL);    break;
         case ',': push_tok(l, TOK_COMMA, NULL);    break;
         default:
@@ -275,6 +277,8 @@ const char *token_name(TokenType t) {
         case TOK_ASSIGN:    return "=";
         case TOK_LPAREN:    return "(";
         case TOK_RPAREN:    return ")";
+        case TOK_LBRACKET:  return "[";
+        case TOK_RBRACKET:  return "]";
         case TOK_COLON:     return ":";
         case TOK_COMMA:     return ",";
         case TOK_ARROW:     return "->";

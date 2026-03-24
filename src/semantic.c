@@ -91,15 +91,15 @@ static void check_expr(SemCtx *ctx, Node *n) {
     switch (n->kind) {
 
     case NODE_INT_LIT:
-        n->type = TYPE_INT;
+        n->type = make_type(TYPE_INT);
         break;
 
     case NODE_STR_LIT:
-        n->type = TYPE_STR;
+        n->type = make_type(TYPE_STR);
         break;
 
     case NODE_BOOL_LIT:
-        n->type = TYPE_BOOL;
+        n->type = make_type(TYPE_BOOL);
         break;
 
     case NODE_IDENT: {
@@ -111,6 +111,18 @@ static void check_expr(SemCtx *ctx, Node *n) {
     }
 
     case NODE_CALL_EXPR: {
+        /* special built-in: len(array) -> int */
+        if (strcmp(n->call.name, "len") == 0) {
+            if (n->call.arg_count != 1)
+                error(n->line, "len() takes exactly 1 argument, got %d",
+                      n->call.arg_count);
+            check_expr(ctx, n->call.args[0]);
+            if (n->call.args[0]->type.kind != TYPE_ARRAY)
+                error(n->line, "len() requires an array argument, got %s",
+                      type_name(n->call.args[0]->type));
+            n->type = make_type(TYPE_INT);
+            break;
+        }
         Symbol *s = ctx_find(ctx, n->call.name);
         if (!s) error(n->line, "undeclared function '%s'", n->call.name);
         if (!s->is_func) error(n->line, "'%s' is not a function", n->call.name);
@@ -119,7 +131,7 @@ static void check_expr(SemCtx *ctx, Node *n) {
                   n->call.name, s->param_count, n->call.arg_count);
         for (int i = 0; i < n->call.arg_count; i++) {
             check_expr(ctx, n->call.args[i]);
-            if (n->call.args[i]->type != s->params[i].type)
+            if (!type_eq(n->call.args[i]->type, s->params[i].type))
                 error(n->line,
                       "argument %d of '%s': expected %s, got %s",
                       i + 1, n->call.name,
@@ -133,14 +145,14 @@ static void check_expr(SemCtx *ctx, Node *n) {
     case NODE_UNARY_EXPR:
         check_expr(ctx, n->unary.operand);
         if (n->unary.op == TOK_MINUS) {
-            if (n->unary.operand->type != TYPE_INT)
+            if (n->unary.operand->type.kind != TYPE_INT)
                 error(n->line, "unary '-' requires int operand");
-            n->type = TYPE_INT;
+            n->type = make_type(TYPE_INT);
         } else if (n->unary.op == TOK_NOT) {
-            if (n->unary.operand->type != TYPE_BOOL &&
-                n->unary.operand->type != TYPE_INT)
+            if (n->unary.operand->type.kind != TYPE_BOOL &&
+                n->unary.operand->type.kind != TYPE_INT)
                 error(n->line, "'not' requires bool or int operand");
-            n->type = TYPE_BOOL;
+            n->type = make_type(TYPE_BOOL);
         }
         break;
 
@@ -154,33 +166,65 @@ static void check_expr(SemCtx *ctx, Node *n) {
         /* arithmetic: int OP int -> int */
         if (op == TOK_PLUS || op == TOK_MINUS ||
             op == TOK_STAR || op == TOK_SLASH || op == TOK_PERCENT) {
-            if (lt != TYPE_INT || rt != TYPE_INT)
+            if (lt.kind != TYPE_INT || rt.kind != TYPE_INT)
                 error(n->line, "arithmetic requires int operands, got %s and %s",
                       type_name(lt), type_name(rt));
-            n->type = TYPE_INT;
+            n->type = make_type(TYPE_INT);
         }
         /* comparison: int OP int -> bool */
         else if (op == TOK_LT || op == TOK_GT ||
                  op == TOK_LEQ || op == TOK_GEQ) {
-            if (lt != TYPE_INT || rt != TYPE_INT)
+            if (lt.kind != TYPE_INT || rt.kind != TYPE_INT)
                 error(n->line, "comparison requires int operands");
-            n->type = TYPE_BOOL;
+            n->type = make_type(TYPE_BOOL);
         }
         /* equality: same type -> bool */
         else if (op == TOK_EQ || op == TOK_NEQ) {
-            if (lt != rt)
+            if (!type_eq(lt, rt))
                 error(n->line, "equality requires matching types, got %s and %s",
                       type_name(lt), type_name(rt));
-            n->type = TYPE_BOOL;
+            n->type = make_type(TYPE_BOOL);
         }
         /* logical: bool OP bool -> bool */
         else if (op == TOK_AND || op == TOK_OR) {
-            if ((lt != TYPE_BOOL && lt != TYPE_INT) ||
-                (rt != TYPE_BOOL && rt != TYPE_INT))
+            if ((lt.kind != TYPE_BOOL && lt.kind != TYPE_INT) ||
+                (rt.kind != TYPE_BOOL && rt.kind != TYPE_INT))
                 error(n->line, "'%s' requires bool or int operands",
                       op == TOK_AND ? "and" : "or");
-            n->type = TYPE_BOOL;
+            n->type = make_type(TYPE_BOOL);
         }
+        break;
+    }
+
+    case NODE_ARRAY_LIT: {
+        /* [expr, expr, ...] — all elements must have the same type */
+        if (n->array_lit.count == 0)
+            error(n->line, "empty array literal (cannot infer element type)");
+        check_expr(ctx, n->array_lit.elems[0]);
+        HtbType elem_type = n->array_lit.elems[0]->type;
+        for (int i = 1; i < n->array_lit.count; i++) {
+            check_expr(ctx, n->array_lit.elems[i]);
+            if (!type_eq(n->array_lit.elems[i]->type, elem_type))
+                error(n->line,
+                      "array element %d: expected %s, got %s",
+                      i, type_name(elem_type),
+                      type_name(n->array_lit.elems[i]->type));
+        }
+        n->type = make_array_type(elem_type);
+        break;
+    }
+
+    case NODE_INDEX_EXPR: {
+        /* array[index] — array must be array type, index must be int */
+        check_expr(ctx, n->index.array);
+        check_expr(ctx, n->index.idx);
+        if (n->index.array->type.kind != TYPE_ARRAY)
+            error(n->line, "indexing requires an array, got %s",
+                  type_name(n->index.array->type));
+        if (n->index.idx->type.kind != TYPE_INT)
+            error(n->line, "array index must be int, got %s",
+                  type_name(n->index.idx->type));
+        n->type = *n->index.array->type.elem;
         break;
     }
 
@@ -203,7 +247,7 @@ static void check_node(SemCtx *ctx, Node *n) {
 
     case NODE_VAR_DECL: {
         check_expr(ctx, n->var_decl.init);
-        if (n->var_decl.init->type != n->var_decl.decl_type)
+        if (!type_eq(n->var_decl.init->type, n->var_decl.decl_type))
             error(n->line, "type mismatch: variable '%s' declared as %s, initialised with %s",
                   n->var_decl.name,
                   type_name(n->var_decl.decl_type),
@@ -219,7 +263,7 @@ static void check_node(SemCtx *ctx, Node *n) {
         if (!sym) error(n->line, "undeclared variable '%s'", n->assign.name);
         if (sym->is_func) error(n->line, "cannot assign to function '%s'", n->assign.name);
         check_expr(ctx, n->assign.value);
-        if (n->assign.value->type != sym->type)
+        if (!type_eq(n->assign.value->type, sym->type))
             error(n->line, "type mismatch: '%s' is %s, assigned %s",
                   n->assign.name, type_name(sym->type),
                   type_name(n->assign.value->type));
@@ -227,9 +271,29 @@ static void check_node(SemCtx *ctx, Node *n) {
         break;
     }
 
+    case NODE_INDEX_ASSIGN: {
+        /* arr[idx] = value */
+        check_expr(ctx, n->index_assign.array);
+        check_expr(ctx, n->index_assign.idx);
+        check_expr(ctx, n->index_assign.value);
+        if (n->index_assign.array->type.kind != TYPE_ARRAY)
+            error(n->line, "indexing requires an array, got %s",
+                  type_name(n->index_assign.array->type));
+        if (n->index_assign.idx->type.kind != TYPE_INT)
+            error(n->line, "array index must be int, got %s",
+                  type_name(n->index_assign.idx->type));
+        HtbType elem_type = *n->index_assign.array->type.elem;
+        if (!type_eq(n->index_assign.value->type, elem_type))
+            error(n->line, "array element type is %s, assigned %s",
+                  type_name(elem_type),
+                  type_name(n->index_assign.value->type));
+        break;
+    }
+
     case NODE_IF_STMT:
         check_expr(ctx, n->if_stmt.cond);
-        if (n->if_stmt.cond->type != TYPE_BOOL && n->if_stmt.cond->type != TYPE_INT)
+        if (n->if_stmt.cond->type.kind != TYPE_BOOL &&
+            n->if_stmt.cond->type.kind != TYPE_INT)
             error(n->line, "if condition must be bool or int, got %s",
                   type_name(n->if_stmt.cond->type));
         check_block(ctx, n->if_stmt.then_block);
@@ -239,7 +303,8 @@ static void check_node(SemCtx *ctx, Node *n) {
 
     case NODE_WHILE_STMT:
         check_expr(ctx, n->while_stmt.cond);
-        if (n->while_stmt.cond->type != TYPE_BOOL && n->while_stmt.cond->type != TYPE_INT)
+        if (n->while_stmt.cond->type.kind != TYPE_BOOL &&
+            n->while_stmt.cond->type.kind != TYPE_INT)
             error(n->line, "while condition must be bool or int, got %s",
                   type_name(n->while_stmt.cond->type));
         ctx->loop_depth++;
@@ -248,19 +313,16 @@ static void check_node(SemCtx *ctx, Node *n) {
         break;
 
     case NODE_FOR_STMT: {
-        /* for i in range(start, end): body
-           - start and end must be int
-           - declares 'i' as int in the local scope */
         check_expr(ctx, n->for_stmt.start);
         check_expr(ctx, n->for_stmt.end);
-        if (n->for_stmt.start->type != TYPE_INT)
+        if (n->for_stmt.start->type.kind != TYPE_INT)
             error(n->line, "range() start must be int, got %s",
                   type_name(n->for_stmt.start->type));
-        if (n->for_stmt.end->type != TYPE_INT)
+        if (n->for_stmt.end->type.kind != TYPE_INT)
             error(n->line, "range() end must be int, got %s",
                   type_name(n->for_stmt.end->type));
         Scope *fs = ctx->in_function ? &ctx->local : &ctx->global;
-        scope_add(fs, n->line, n->for_stmt.var, TYPE_INT);
+        scope_add(fs, n->line, n->for_stmt.var, make_type(TYPE_INT));
         ctx->loop_depth++;
         check_block(ctx, n->for_stmt.body);
         ctx->loop_depth--;
@@ -281,16 +343,14 @@ static void check_node(SemCtx *ctx, Node *n) {
         if (!ctx->in_function)
             error(n->line, "return outside of function");
         if (n->return_stmt.value == NULL) {
-            /* bare 'return' — only valid in void functions */
-            if (ctx->current_return_type != TYPE_VOID)
+            if (ctx->current_return_type.kind != TYPE_VOID)
                 error(n->line, "bare 'return' in function returning %s",
                       type_name(ctx->current_return_type));
         } else {
-            /* 'return expr' — invalid in void functions */
-            if (ctx->current_return_type == TYPE_VOID)
+            if (ctx->current_return_type.kind == TYPE_VOID)
                 error(n->line, "cannot return a value from void function");
             check_expr(ctx, n->return_stmt.value);
-            if (n->return_stmt.value->type != ctx->current_return_type)
+            if (!type_eq(n->return_stmt.value->type, ctx->current_return_type))
                 error(n->line, "return type mismatch: expected %s, got %s",
                       type_name(ctx->current_return_type),
                       type_name(n->return_stmt.value->type));
@@ -299,9 +359,9 @@ static void check_node(SemCtx *ctx, Node *n) {
 
     case NODE_PRINT_STMT:
         check_expr(ctx, n->print_stmt.value);
-        if (n->print_stmt.value->type != TYPE_INT &&
-            n->print_stmt.value->type != TYPE_STR &&
-            n->print_stmt.value->type != TYPE_BOOL)
+        if (n->print_stmt.value->type.kind != TYPE_INT &&
+            n->print_stmt.value->type.kind != TYPE_STR &&
+            n->print_stmt.value->type.kind != TYPE_BOOL)
             error(n->line, "print requires int, str, or bool argument");
         break;
 
@@ -342,12 +402,10 @@ void semantic_check(Node *program) {
     for (int i = 0; i < program->program.count; i++) {
         Node *d = program->program.decls[i];
         if (d->kind == NODE_FUNC_DECL) {
-            /* open local scope */
             ctx.in_function = 1;
             ctx.local.count = 0;
             ctx.current_return_type = d->func_decl.return_type;
 
-            /* add params to local scope */
             for (int j = 0; j < d->func_decl.param_count; j++) {
                 scope_add(&ctx.local, d->line,
                           d->func_decl.params[j].name,
@@ -357,7 +415,6 @@ void semantic_check(Node *program) {
             check_block(&ctx, d->func_decl.body);
             ctx.in_function = 0;
         } else {
-            /* top-level statement */
             check_node(&ctx, d);
         }
     }

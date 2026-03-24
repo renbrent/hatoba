@@ -51,11 +51,22 @@ static Node *parse_block(Parser *p);
 /* ------------------------------------------------------------------ */
 
 static HtbType parse_type(Parser *p) {
-    if (match_tok(p, TOK_INT_TYPE))  return TYPE_INT;
-    if (match_tok(p, TOK_STR_TYPE))  return TYPE_STR;
-    if (match_tok(p, TOK_BOOL_TYPE)) return TYPE_BOOL;
-    error(cur(p)->line, "expected type name, got '%s'", token_name(cur(p)->type));
-    return TYPE_VOID; /* unreachable */
+    HtbType base;
+    if (match_tok(p, TOK_INT_TYPE))       base = make_type(TYPE_INT);
+    else if (match_tok(p, TOK_STR_TYPE))  base = make_type(TYPE_STR);
+    else if (match_tok(p, TOK_BOOL_TYPE)) base = make_type(TYPE_BOOL);
+    else {
+        error(cur(p)->line, "expected type name, got '%s'", token_name(cur(p)->type));
+        base = make_type(TYPE_VOID); /* unreachable */
+    }
+    /* optional [] suffix for array types: int[], str[], bool[] */
+    if (at(p, TOK_LBRACKET) && p->pos + 1 < p->count &&
+        p->tokens[p->pos + 1].type == TOK_RBRACKET) {
+        eat(p, TOK_LBRACKET);
+        eat(p, TOK_RBRACKET);
+        base = make_array_type(base);
+    }
+    return base;
 }
 
 /* ------------------------------------------------------------------ */
@@ -129,11 +140,48 @@ static Node *parse_primary(Parser *p) {
         return n;
     }
 
+    /* array literal: [expr, expr, ...] */
+    if (at(p, TOK_LBRACKET)) {
+        eat(p, TOK_LBRACKET);
+        Node **elems = NULL;
+        int ec = 0, ecap = 0;
+        if (!at(p, TOK_RBRACKET)) {
+            do {
+                if (ec >= ecap) {
+                    ecap = ecap ? ecap * 2 : 4;
+                    elems = realloc(elems, ecap * sizeof(Node *));
+                }
+                elems[ec++] = parse_expr(p);
+            } while (match_tok(p, TOK_COMMA));
+        }
+        eat(p, TOK_RBRACKET);
+        Node *n = new_node(NODE_ARRAY_LIT, line);
+        n->array_lit.elems = elems;
+        n->array_lit.count = ec;
+        return n;
+    }
+
     error(line, "unexpected token '%s' in expression", token_name(cur(p)->type));
     return NULL; /* unreachable */
 }
 
-/* unary: ('-' | 'not') unary | primary */
+/* postfix: primary ('[' expr ']')* — handles array indexing */
+static Node *parse_postfix(Parser *p) {
+    Node *base = parse_primary(p);
+    while (at(p, TOK_LBRACKET)) {
+        int line = cur(p)->line;
+        eat(p, TOK_LBRACKET);
+        Node *idx = parse_expr(p);
+        eat(p, TOK_RBRACKET);
+        Node *n = new_node(NODE_INDEX_EXPR, line);
+        n->index.array = base;
+        n->index.idx   = idx;
+        base = n;
+    }
+    return base;
+}
+
+/* unary: ('-' | 'not') unary | postfix */
 static Node *parse_unary(Parser *p) {
     int line = cur(p)->line;
     if (at(p, TOK_MINUS) || at(p, TOK_NOT)) {
@@ -144,7 +192,7 @@ static Node *parse_unary(Parser *p) {
         n->unary.operand = parse_unary(p);
         return n;
     }
-    return parse_primary(p);
+    return parse_postfix(p);
 }
 
 /* multiplication: unary (('*' | '/' | '%') unary)* */
@@ -376,7 +424,7 @@ static Node *parse_print_stmt(Parser *p) {
 static Node *parse_assign_or_expr(Parser *p) {
     int line = cur(p)->line;
 
-    /* look ahead: IDENT '=' → assignment */
+    /* look ahead: IDENT '=' → simple assignment */
     if (at(p, TOK_IDENT) && p->pos + 1 < p->count &&
         p->tokens[p->pos + 1].type == TOK_ASSIGN) {
         char *name = str_dup(eat(p, TOK_IDENT)->value);
@@ -390,8 +438,22 @@ static Node *parse_assign_or_expr(Parser *p) {
         return n;
     }
 
-    /* otherwise it's an expression statement (e.g. function call) */
+    /* parse a full expression — might be plain expr or arr[i] = val */
     Node *expr = parse_expr(p);
+
+    /* index assignment: expr[idx] followed by '=' */
+    if (expr->kind == NODE_INDEX_EXPR && at(p, TOK_ASSIGN)) {
+        eat(p, TOK_ASSIGN);
+        Node *val = parse_expr(p);
+        eat(p, TOK_NEWLINE);
+        Node *n = new_node(NODE_INDEX_ASSIGN, line);
+        n->index_assign.array = expr->index.array;
+        n->index_assign.idx   = expr->index.idx;
+        n->index_assign.value = val;
+        return n;
+    }
+
+    /* otherwise it's an expression statement (e.g. function call) */
     eat(p, TOK_NEWLINE);
 
     Node *n = new_node(NODE_EXPR_STMT, line);
@@ -451,7 +513,7 @@ static Node *parse_func_decl(Parser *p) {
     eat(p, TOK_RPAREN);
 
     /* return type is optional — if no '->' is present, default to void */
-    HtbType ret = TYPE_VOID;
+    HtbType ret = make_type(TYPE_VOID);
     if (match_tok(p, TOK_ARROW)) {
         ret = parse_type(p);
     }

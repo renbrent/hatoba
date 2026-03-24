@@ -68,7 +68,7 @@ static int intern_string(GenCtx *g, const char *s) {
 /* Find a local variable's rbp offset.  Returns -1 if not found. */
 static int find_local(GenCtx *g, const char *name) {
     for (int i = 0; i < g->local_count; i++)
-        if (strcmp(g->locals[i].name, name) == 0)
+        if (g->locals[i].name && strcmp(g->locals[i].name, name) == 0)
             return g->locals[i].offset;
     return -1;
 }
@@ -83,14 +83,59 @@ static int add_local(GenCtx *g, const char *name) {
     return off;
 }
 
+/* Reserve n anonymous stack slots; returns rbp offset of the first slot. */
+static int reserve_slots(GenCtx *g, int n) {
+    int base_off = (g->local_count + 1) * 8;
+    g->local_count += n;
+    return base_off;
+}
+
 /* Count all locals (params + var decls) in a function so we can emit
    `sub rsp, N` at the prologue.  Walk the body recursively. */
 static int count_locals_block(Node *blk);
 
+/* Count inline stack slots needed by array literals in an expression tree. */
+static int count_array_slots(Node *n) {
+    if (!n) return 0;
+    int c = 0;
+    switch (n->kind) {
+    case NODE_ARRAY_LIT:
+        c += n->array_lit.count + 1;   /* length slot + element slots */
+        for (int i = 0; i < n->array_lit.count; i++)
+            c += count_array_slots(n->array_lit.elems[i]);
+        break;
+    case NODE_BINARY_EXPR:
+        c += count_array_slots(n->binary.left);
+        c += count_array_slots(n->binary.right);
+        break;
+    case NODE_UNARY_EXPR:
+        c += count_array_slots(n->unary.operand);
+        break;
+    case NODE_CALL_EXPR:
+        for (int i = 0; i < n->call.arg_count; i++)
+            c += count_array_slots(n->call.args[i]);
+        break;
+    case NODE_INDEX_EXPR:
+        c += count_array_slots(n->index.array);
+        c += count_array_slots(n->index.idx);
+        break;
+    default: break;
+    }
+    return c;
+}
+
 static int count_locals_node(Node *n) {
     int c = 0;
     switch (n->kind) {
-    case NODE_VAR_DECL: c = 1; break;
+    case NODE_VAR_DECL:
+        c = 1 + count_array_slots(n->var_decl.init);
+        break;
+    case NODE_ASSIGN:
+        c = count_array_slots(n->assign.value);
+        break;
+    case NODE_INDEX_ASSIGN:
+        c = count_array_slots(n->index_assign.value);
+        break;
     case NODE_IF_STMT:
         c += count_locals_block(n->if_stmt.then_block);
         if (n->if_stmt.else_block)
@@ -102,6 +147,16 @@ static int count_locals_node(Node *n) {
     case NODE_FOR_STMT:
         /* +1 for the iterator variable, +1 for the end-bound temp */
         c += 2 + count_locals_block(n->for_stmt.body);
+        break;
+    case NODE_PRINT_STMT:
+        c = count_array_slots(n->print_stmt.value);
+        break;
+    case NODE_RETURN_STMT:
+        if (n->return_stmt.value)
+            c = count_array_slots(n->return_stmt.value);
+        break;
+    case NODE_EXPR_STMT:
+        c = count_array_slots(n->expr_stmt.expr);
         break;
     default: break;
     }
@@ -167,6 +222,19 @@ static void collect_strings(GenCtx *g, Node *n) {
     case NODE_CALL_EXPR:
         for (int i = 0; i < n->call.arg_count; i++)
             collect_strings(g, n->call.args[i]);
+        break;
+    case NODE_ARRAY_LIT:
+        for (int i = 0; i < n->array_lit.count; i++)
+            collect_strings(g, n->array_lit.elems[i]);
+        break;
+    case NODE_INDEX_EXPR:
+        collect_strings(g, n->index.array);
+        collect_strings(g, n->index.idx);
+        break;
+    case NODE_INDEX_ASSIGN:
+        collect_strings(g, n->index_assign.array);
+        collect_strings(g, n->index_assign.idx);
+        collect_strings(g, n->index_assign.value);
         break;
     default: break;
     }
@@ -279,6 +347,12 @@ static void gen_expr(GenCtx *g, Node *n) {
     }
 
     case NODE_CALL_EXPR: {
+        /* built-in: len(array) → load length from base pointer */
+        if (strcmp(n->call.name, "len") == 0) {
+            gen_expr(g, n->call.args[0]);
+            emit(g, "    mov rax, [rax]");   /* length is first slot */
+            break;
+        }
         /* evaluate args onto the stack first (right to left is fine;
            we'll pop into the right registers) */
         for (int i = 0; i < n->call.arg_count; i++) {
@@ -293,6 +367,42 @@ static void gen_expr(GenCtx *g, Node *n) {
         const char *label = strcmp(n->call.name, "main") == 0
                                 ? "main" : n->call.name;
         emit(g, "    call _fn_%s", label);
+        break;
+    }
+
+    case NODE_ARRAY_LIT: {
+        /* Stack layout (low addr → high addr):
+           [length, elem0, elem1, ...]
+           The pointer (in rax) is the address of the length slot.
+           Since stack offsets from rbp grow into lower addresses, we store
+           the length at the highest offset (lowest address) so that
+           ptr + 8 reaches elem[0], ptr + 16 reaches elem[1], etc. */
+        int count = n->array_lit.count;
+        int base_off = reserve_slots(g, count + 1);
+        int end_off = base_off + count * 8;   /* offset of length slot */
+
+        /* store length at the lowest address */
+        emit(g, "    mov qword [rbp - %d], %d", end_off, count);
+
+        /* store elements: elem[i] at [rbp - (end_off - (i+1)*8)] */
+        for (int i = 0; i < count; i++) {
+            gen_expr(g, n->array_lit.elems[i]);
+            emit(g, "    mov [rbp - %d], rax", end_off - (i + 1) * 8);
+        }
+
+        /* result: pointer to the length slot */
+        emit(g, "    lea rax, [rbp - %d]", end_off);
+        break;
+    }
+
+    case NODE_INDEX_EXPR: {
+        /* array[index]: base pointer + 8 + index*8 */
+        gen_expr(g, n->index.array);
+        emit(g, "    push rax");             /* save base pointer */
+        gen_expr(g, n->index.idx);
+        emit(g, "    mov rcx, rax");         /* index in rcx */
+        emit(g, "    pop rax");              /* base in rax */
+        emit(g, "    mov rax, [rax + 8 + rcx*8]");  /* skip length, index */
         break;
     }
 
@@ -447,13 +557,13 @@ static void gen_stmt(GenCtx *g, Node *n) {
     case NODE_PRINT_STMT: {
         gen_expr(g, n->print_stmt.value);
         HtbType t = n->print_stmt.value->type;
-        if (t == TYPE_INT) {
+        if (t.kind == TYPE_INT) {
             emit(g, "    mov rsi, rax");
             emit(g, "    lea rdi, [rel _fmt_int]");
-        } else if (t == TYPE_STR) {
+        } else if (t.kind == TYPE_STR) {
             emit(g, "    mov rsi, rax");
             emit(g, "    lea rdi, [rel _fmt_str]");
-        } else if (t == TYPE_BOOL) {
+        } else if (t.kind == TYPE_BOOL) {
             /* convert 0/1 to "false"/"true" pointer */
             int lbl_true  = new_label(g);
             int lbl_done  = new_label(g);
@@ -475,6 +585,22 @@ static void gen_stmt(GenCtx *g, Node *n) {
         gen_expr(g, n->expr_stmt.expr);
         break;
 
+    case NODE_INDEX_ASSIGN: {
+        /* arr[idx] = value:
+           eval value → push; eval array base → push; eval index → rcx
+           pop base → rax; pop value → rdx; store at [rax + 8 + rcx*8] */
+        gen_expr(g, n->index_assign.value);
+        emit(g, "    push rax");             /* save value */
+        gen_expr(g, n->index_assign.array);
+        emit(g, "    push rax");             /* save base pointer */
+        gen_expr(g, n->index_assign.idx);
+        emit(g, "    mov rcx, rax");         /* index in rcx */
+        emit(g, "    pop rax");              /* base in rax */
+        emit(g, "    pop rdx");              /* value in rdx */
+        emit(g, "    mov [rax + 8 + rcx*8], rdx");
+        break;
+    }
+
     default:
         die("codegen: unexpected statement kind %d", n->kind);
     }
@@ -491,6 +617,7 @@ static void gen_block(GenCtx *g, Node *blk) {
 
 static void gen_func(GenCtx *g, Node *fn) {
     /* reset locals for this function */
+    memset(g->locals, 0, sizeof(g->locals));
     g->local_count = 0;
 
     /* determine label */
