@@ -28,6 +28,7 @@ typedef struct {
     Scope   local;
     int     in_function;
     HtbType current_return_type;
+    int     loop_depth;   /* > 0 when inside a while/for body */
 } SemCtx;
 
 /* ------------------------------------------------------------------ */
@@ -241,17 +242,59 @@ static void check_node(SemCtx *ctx, Node *n) {
         if (n->while_stmt.cond->type != TYPE_BOOL && n->while_stmt.cond->type != TYPE_INT)
             error(n->line, "while condition must be bool or int, got %s",
                   type_name(n->while_stmt.cond->type));
+        ctx->loop_depth++;
         check_block(ctx, n->while_stmt.body);
+        ctx->loop_depth--;
+        break;
+
+    case NODE_FOR_STMT: {
+        /* for i in range(start, end): body
+           - start and end must be int
+           - declares 'i' as int in the local scope */
+        check_expr(ctx, n->for_stmt.start);
+        check_expr(ctx, n->for_stmt.end);
+        if (n->for_stmt.start->type != TYPE_INT)
+            error(n->line, "range() start must be int, got %s",
+                  type_name(n->for_stmt.start->type));
+        if (n->for_stmt.end->type != TYPE_INT)
+            error(n->line, "range() end must be int, got %s",
+                  type_name(n->for_stmt.end->type));
+        Scope *fs = ctx->in_function ? &ctx->local : &ctx->global;
+        scope_add(fs, n->line, n->for_stmt.var, TYPE_INT);
+        ctx->loop_depth++;
+        check_block(ctx, n->for_stmt.body);
+        ctx->loop_depth--;
+        break;
+    }
+
+    case NODE_BREAK_STMT:
+        if (ctx->loop_depth <= 0)
+            error(n->line, "'break' outside of loop");
+        break;
+
+    case NODE_CONTINUE_STMT:
+        if (ctx->loop_depth <= 0)
+            error(n->line, "'continue' outside of loop");
         break;
 
     case NODE_RETURN_STMT:
         if (!ctx->in_function)
             error(n->line, "return outside of function");
-        check_expr(ctx, n->return_stmt.value);
-        if (n->return_stmt.value->type != ctx->current_return_type)
-            error(n->line, "return type mismatch: expected %s, got %s",
-                  type_name(ctx->current_return_type),
-                  type_name(n->return_stmt.value->type));
+        if (n->return_stmt.value == NULL) {
+            /* bare 'return' — only valid in void functions */
+            if (ctx->current_return_type != TYPE_VOID)
+                error(n->line, "bare 'return' in function returning %s",
+                      type_name(ctx->current_return_type));
+        } else {
+            /* 'return expr' — invalid in void functions */
+            if (ctx->current_return_type == TYPE_VOID)
+                error(n->line, "cannot return a value from void function");
+            check_expr(ctx, n->return_stmt.value);
+            if (n->return_stmt.value->type != ctx->current_return_type)
+                error(n->line, "return type mismatch: expected %s, got %s",
+                      type_name(ctx->current_return_type),
+                      type_name(n->return_stmt.value->type));
+        }
         break;
 
     case NODE_PRINT_STMT:

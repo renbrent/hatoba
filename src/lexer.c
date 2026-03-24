@@ -51,14 +51,17 @@ static void push_tok(Lexer *l, TokenType type, const char *val) {
 typedef struct { const char *kw; TokenType type; } Keyword;
 
 static const Keyword keywords[] = {
-    {"let",    TOK_LET},    {"fn",     TOK_FN},
-    {"return", TOK_RETURN}, {"if",     TOK_IF},
-    {"else",   TOK_ELSE},   {"while",  TOK_WHILE},
-    {"print",  TOK_PRINT},  {"true",   TOK_TRUE},
-    {"false",  TOK_FALSE},  {"and",    TOK_AND},
-    {"or",     TOK_OR},     {"not",    TOK_NOT},
-    {"int",    TOK_INT_TYPE}, {"str",  TOK_STR_TYPE},
-    {"bool",   TOK_BOOL_TYPE},
+    {"let",      TOK_LET},      {"fn",       TOK_FN},
+    {"return",   TOK_RETURN},   {"if",       TOK_IF},
+    {"elif",     TOK_ELIF},     {"else",     TOK_ELSE},
+    {"while",    TOK_WHILE},    {"for",      TOK_FOR},
+    {"in",       TOK_IN},       {"range",    TOK_RANGE},
+    {"break",    TOK_BREAK},    {"continue", TOK_CONTINUE},
+    {"print",    TOK_PRINT},    {"true",     TOK_TRUE},
+    {"false",    TOK_FALSE},    {"and",      TOK_AND},
+    {"or",       TOK_OR},       {"not",      TOK_NOT},
+    {"int",      TOK_INT_TYPE}, {"str",      TOK_STR_TYPE},
+    {"bool",     TOK_BOOL_TYPE},
     {NULL, 0}
 };
 
@@ -238,8 +241,14 @@ const char *token_name(TokenType t) {
         case TOK_FN:        return "fn";
         case TOK_RETURN:    return "return";
         case TOK_IF:        return "if";
+        case TOK_ELIF:      return "elif";
         case TOK_ELSE:      return "else";
         case TOK_WHILE:     return "while";
+        case TOK_FOR:       return "for";
+        case TOK_IN:        return "in";
+        case TOK_RANGE:     return "range";
+        case TOK_BREAK:     return "break";
+        case TOK_CONTINUE:  return "continue";
         case TOK_PRINT:     return "print";
         case TOK_TRUE:      return "true";
         case TOK_FALSE:     return "false";

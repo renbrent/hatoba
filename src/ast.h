@@ -36,6 +36,9 @@ typedef enum {
     NODE_ASSIGN,
     NODE_IF_STMT,
     NODE_WHILE_STMT,
+    NODE_FOR_STMT,
+    NODE_BREAK_STMT,
+    NODE_CONTINUE_STMT,
     NODE_RETURN_STMT,
     NODE_PRINT_STMT,
     NODE_EXPR_STMT,
@@ -96,7 +99,12 @@ struct Node {
         /* NODE_WHILE_STMT */
         struct { Node *cond; Node *body; } while_stmt;
 
-        /* NODE_RETURN_STMT */
+        /* NODE_FOR_STMT: for <var> in range(<start>, <end>): <body> */
+        struct { char *var; Node *start; Node *end; Node *body; } for_stmt;
+
+        /* NODE_BREAK_STMT, NODE_CONTINUE_STMT — no extra data */
+
+        /* NODE_RETURN_STMT — value may be NULL for void returns */
         struct { Node *value; } return_stmt;
 
         /* NODE_PRINT_STMT */

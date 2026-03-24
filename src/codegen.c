@@ -7,6 +7,7 @@
 
 #define MAX_LOCALS  256
 #define MAX_STRINGS 256
+#define MAX_LOOP_DEPTH 64
 
 /* Register names for System V AMD64 ABI argument passing */
 static const char *arg_regs[] = { "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
@@ -30,6 +31,13 @@ typedef struct {
 
     /* unique label counter */
     int    label_id;
+
+    /* loop label stack for break/continue.
+       Each nested loop pushes its continue and break target labels.
+       'continue' jumps to continue_labels[top], 'break' jumps to break_labels[top]. */
+    int    continue_labels[MAX_LOOP_DEPTH];
+    int    break_labels[MAX_LOOP_DEPTH];
+    int    loop_depth;
 } GenCtx;
 
 /* ------------------------------------------------------------------ */
@@ -91,6 +99,10 @@ static int count_locals_node(Node *n) {
     case NODE_WHILE_STMT:
         c += count_locals_block(n->while_stmt.body);
         break;
+    case NODE_FOR_STMT:
+        /* +1 for the iterator variable, +1 for the end-bound temp */
+        c += 2 + count_locals_block(n->for_stmt.body);
+        break;
     default: break;
     }
     return c;
@@ -126,9 +138,11 @@ static void collect_strings(GenCtx *g, Node *n) {
         break;
     case NODE_VAR_DECL:    collect_strings(g, n->var_decl.init);     break;
     case NODE_ASSIGN:      collect_strings(g, n->assign.value);      break;
-    case NODE_RETURN_STMT:  collect_strings(g, n->return_stmt.value); break;
     case NODE_PRINT_STMT:   collect_strings(g, n->print_stmt.value);  break;
     case NODE_EXPR_STMT:    collect_strings(g, n->expr_stmt.expr);    break;
+    case NODE_RETURN_STMT:
+        if (n->return_stmt.value) collect_strings(g, n->return_stmt.value);
+        break;
     case NODE_IF_STMT:
         collect_strings(g, n->if_stmt.cond);
         collect_strings(g, n->if_stmt.then_block);
@@ -137,6 +151,11 @@ static void collect_strings(GenCtx *g, Node *n) {
     case NODE_WHILE_STMT:
         collect_strings(g, n->while_stmt.cond);
         collect_strings(g, n->while_stmt.body);
+        break;
+    case NODE_FOR_STMT:
+        collect_strings(g, n->for_stmt.start);
+        collect_strings(g, n->for_stmt.end);
+        collect_strings(g, n->for_stmt.body);
         break;
     case NODE_BINARY_EXPR:
         collect_strings(g, n->binary.left);
@@ -323,8 +342,16 @@ static void gen_stmt(GenCtx *g, Node *n) {
     }
 
     case NODE_WHILE_STMT: {
+        /* while loops use two labels: start (condition) and end.
+           'continue' jumps back to start, 'break' jumps to end. */
         int lbl_start = new_label(g);
         int lbl_end   = new_label(g);
+
+        /* push onto loop label stack so break/continue know their targets */
+        g->continue_labels[g->loop_depth] = lbl_start;
+        g->break_labels[g->loop_depth]    = lbl_end;
+        g->loop_depth++;
+
         emit(g, ".L%d:", lbl_start);
         gen_expr(g, n->while_stmt.cond);
         emit(g, "    cmp rax, 0");
@@ -332,11 +359,87 @@ static void gen_stmt(GenCtx *g, Node *n) {
         gen_block(g, n->while_stmt.body);
         emit(g, "    jmp .L%d", lbl_start);
         emit(g, ".L%d:", lbl_end);
+
+        g->loop_depth--;
         break;
     }
 
+    case NODE_FOR_STMT: {
+        /* for i in range(start, end):
+              body
+
+           Assembly pattern:
+             eval start → store in [i]
+             eval end   → store in [end_tmp]
+           .Lcond:
+             cmp [i], [end_tmp]
+             jge .Lend           ; i >= end → done
+             ... body ...
+           .Lcontinue:
+             inc [i]             ; i = i + 1
+             jmp .Lcond
+           .Lend:
+
+           We need two local slots: one for 'i', one for the end bound. */
+        int off_i   = add_local(g, n->for_stmt.var);
+        int off_end = add_local(g, "__for_end");
+
+        /* evaluate and store start value */
+        gen_expr(g, n->for_stmt.start);
+        emit(g, "    mov [rbp - %d], rax", off_i);
+
+        /* evaluate and store end value */
+        gen_expr(g, n->for_stmt.end);
+        emit(g, "    mov [rbp - %d], rax", off_end);
+
+        int lbl_cond     = new_label(g);
+        int lbl_continue = new_label(g);
+        int lbl_end      = new_label(g);
+
+        /* push loop labels — continue goes to increment, not condition */
+        g->continue_labels[g->loop_depth] = lbl_continue;
+        g->break_labels[g->loop_depth]    = lbl_end;
+        g->loop_depth++;
+
+        /* condition check */
+        emit(g, ".L%d:", lbl_cond);
+        emit(g, "    mov rax, [rbp - %d]", off_i);
+        emit(g, "    cmp rax, [rbp - %d]", off_end);
+        emit(g, "    jge .L%d", lbl_end);
+
+        /* body */
+        gen_block(g, n->for_stmt.body);
+
+        /* increment step (where 'continue' lands) */
+        emit(g, ".L%d:", lbl_continue);
+        emit(g, "    mov rax, [rbp - %d]", off_i);
+        emit(g, "    inc rax");
+        emit(g, "    mov [rbp - %d], rax", off_i);
+        emit(g, "    jmp .L%d", lbl_cond);
+
+        emit(g, ".L%d:", lbl_end);
+
+        g->loop_depth--;
+        break;
+    }
+
+    case NODE_BREAK_STMT:
+        /* jump to the end label of the innermost enclosing loop */
+        emit(g, "    jmp .L%d", g->break_labels[g->loop_depth - 1]);
+        break;
+
+    case NODE_CONTINUE_STMT:
+        /* jump to the continue label of the innermost enclosing loop */
+        emit(g, "    jmp .L%d", g->continue_labels[g->loop_depth - 1]);
+        break;
+
     case NODE_RETURN_STMT:
-        gen_expr(g, n->return_stmt.value);
+        if (n->return_stmt.value) {
+            gen_expr(g, n->return_stmt.value);
+        } else {
+            /* void return — no value, just clean up and return */
+            emit(g, "    xor eax, eax");
+        }
         emit(g, "    leave");
         emit(g, "    ret");
         break;

@@ -263,7 +263,12 @@ static Node *parse_var_decl(Parser *p) {
 
 static Node *parse_if_stmt(Parser *p) {
     int line = cur(p)->line;
-    eat(p, TOK_IF);
+
+    /* accept both 'if' and 'elif' — the parser calls this recursively
+       for elif chains.  In the AST, elif is just a nested IfStmt. */
+    if (at(p, TOK_IF)) eat(p, TOK_IF);
+    else                eat(p, TOK_ELIF);
+
     Node *cond = parse_expr(p);
     eat(p, TOK_COLON);
     eat(p, TOK_NEWLINE);
@@ -271,7 +276,17 @@ static Node *parse_if_stmt(Parser *p) {
     Node *else_b = NULL;
 
     skip_newlines(p);
-    if (at(p, TOK_ELSE)) {
+    if (at(p, TOK_ELIF)) {
+        /* elif → recursive call produces a nested IfStmt.
+           Wrap it in a Block so the AST shape is consistent:
+           else_block is always a Block node. */
+        Node *elif_if = parse_if_stmt(p);  /* recurse */
+        Node *wrapper = new_node(NODE_BLOCK, elif_if->line);
+        wrapper->block.stmts = malloc(sizeof(Node *));
+        wrapper->block.stmts[0] = elif_if;
+        wrapper->block.count = 1;
+        else_b = wrapper;
+    } else if (at(p, TOK_ELSE)) {
         eat(p, TOK_ELSE);
         eat(p, TOK_COLON);
         eat(p, TOK_NEWLINE);
@@ -299,10 +314,44 @@ static Node *parse_while_stmt(Parser *p) {
     return n;
 }
 
+/* for <var> in range(<start>, <end>):
+       <body>
+
+   The parser reads a specific syntax: the 'range(start, end)' form.
+   This gives us clear start/end expressions for codegen to emit
+   an init-compare-increment loop. */
+static Node *parse_for_stmt(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_FOR);
+    char *var = str_dup(eat(p, TOK_IDENT)->value);
+    eat(p, TOK_IN);
+    eat(p, TOK_RANGE);
+    eat(p, TOK_LPAREN);
+    Node *start = parse_expr(p);
+    eat(p, TOK_COMMA);
+    Node *end = parse_expr(p);
+    eat(p, TOK_RPAREN);
+    eat(p, TOK_COLON);
+    eat(p, TOK_NEWLINE);
+    Node *body = parse_block(p);
+
+    Node *n = new_node(NODE_FOR_STMT, line);
+    n->for_stmt.var   = var;
+    n->for_stmt.start = start;
+    n->for_stmt.end   = end;
+    n->for_stmt.body  = body;
+    return n;
+}
+
 static Node *parse_return_stmt(Parser *p) {
     int line = cur(p)->line;
     eat(p, TOK_RETURN);
-    Node *val = parse_expr(p);
+
+    /* bare 'return' in void functions — no expression follows */
+    Node *val = NULL;
+    if (!at(p, TOK_NEWLINE)) {
+        val = parse_expr(p);
+    }
     eat(p, TOK_NEWLINE);
 
     Node *n = new_node(NODE_RETURN_STMT, line);
@@ -353,12 +402,25 @@ static Node *parse_assign_or_expr(Parser *p) {
 static Node *parse_stmt(Parser *p) {
     skip_newlines(p);
     switch (cur(p)->type) {
-        case TOK_LET:    return parse_var_decl(p);
-        case TOK_IF:     return parse_if_stmt(p);
-        case TOK_WHILE:  return parse_while_stmt(p);
-        case TOK_RETURN: return parse_return_stmt(p);
-        case TOK_PRINT:  return parse_print_stmt(p);
-        default:         return parse_assign_or_expr(p);
+        case TOK_LET:      return parse_var_decl(p);
+        case TOK_IF:       return parse_if_stmt(p);
+        case TOK_WHILE:    return parse_while_stmt(p);
+        case TOK_FOR:      return parse_for_stmt(p);
+        case TOK_RETURN:   return parse_return_stmt(p);
+        case TOK_PRINT:    return parse_print_stmt(p);
+        case TOK_BREAK: {
+            int line = cur(p)->line;
+            eat(p, TOK_BREAK);
+            eat(p, TOK_NEWLINE);
+            return new_node(NODE_BREAK_STMT, line);
+        }
+        case TOK_CONTINUE: {
+            int line = cur(p)->line;
+            eat(p, TOK_CONTINUE);
+            eat(p, TOK_NEWLINE);
+            return new_node(NODE_CONTINUE_STMT, line);
+        }
+        default:           return parse_assign_or_expr(p);
     }
 }
 
@@ -387,8 +449,12 @@ static Node *parse_func_decl(Parser *p) {
         } while (match_tok(p, TOK_COMMA));
     }
     eat(p, TOK_RPAREN);
-    eat(p, TOK_ARROW);
-    HtbType ret = parse_type(p);
+
+    /* return type is optional — if no '->' is present, default to void */
+    HtbType ret = TYPE_VOID;
+    if (match_tok(p, TOK_ARROW)) {
+        ret = parse_type(p);
+    }
     eat(p, TOK_COLON);
     eat(p, TOK_NEWLINE);
     Node *body = parse_block(p);

@@ -1,0 +1,42 @@
+# Tests Phase 1A+1B features: elif, for/range, break, continue, void functions
+
+fn classify(n: int):
+    if n > 0:
+        print("positive")
+    elif n == 0:
+        print("zero")
+    else:
+        print("negative")
+
+fn sum_range(a: int, b: int) -> int:
+    let total: int = 0
+    for i in range(a, b):
+        total = total + i
+    return total
+
+fn skip_five(limit: int):
+    for i in range(0, limit):
+        if i == 5:
+            continue
+        print(i)
+
+fn find_first_over(threshold: int, limit: int) -> int:
+    let result: int = -1
+    for i in range(0, limit):
+        if i > threshold:
+            result = i
+            break
+    return result
+
+fn main() -> int:
+    classify(42)
+    classify(0)
+    classify(-7)
+
+    print(sum_range(1, 6))
+
+    skip_five(8)
+
+    print(find_first_over(3, 10))
+
+    return 0
