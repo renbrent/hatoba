@@ -61,7 +61,7 @@ static const Keyword keywords[] = {
     {"false",    TOK_FALSE},    {"and",      TOK_AND},
     {"or",       TOK_OR},       {"not",      TOK_NOT},
     {"int",      TOK_INT_TYPE}, {"str",      TOK_STR_TYPE},
-    {"bool",     TOK_BOOL_TYPE},
+    {"bool",     TOK_BOOL_TYPE},{"struct",   TOK_STRUCT},
     {NULL, 0}
 };
 
@@ -158,6 +158,7 @@ static void scan_token(Lexer *l) {
         case ']': push_tok(l, TOK_RBRACKET, NULL); break;
         case ':': push_tok(l, TOK_COLON, NULL);    break;
         case ',': push_tok(l, TOK_COMMA, NULL);    break;
+        case '.': push_tok(l, TOK_DOT, NULL);      break;
         default:
             error(l->line, "unexpected character: '%c'", c);
     }
@@ -257,6 +258,7 @@ const char *token_name(TokenType t) {
         case TOK_AND:       return "and";
         case TOK_OR:        return "or";
         case TOK_NOT:       return "not";
+        case TOK_STRUCT:    return "struct";
         case TOK_INT_TYPE:  return "int";
         case TOK_STR_TYPE:  return "str";
         case TOK_BOOL_TYPE: return "bool";
@@ -282,6 +284,7 @@ const char *token_name(TokenType t) {
         case TOK_COLON:     return ":";
         case TOK_COMMA:     return ",";
         case TOK_ARROW:     return "->";
+        case TOK_DOT:       return ".";
         case TOK_NEWLINE:   return "NEWLINE";
         case TOK_INDENT:    return "INDENT";
         case TOK_DEDENT:    return "DEDENT";

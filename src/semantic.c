@@ -6,6 +6,7 @@
 /* ------------------------------------------------------------------ */
 
 #define MAX_SYMBOLS 256
+#define MAX_STRUCTS 64
 
 typedef struct {
     char    name[128];
@@ -29,6 +30,10 @@ typedef struct {
     int     in_function;
     HtbType current_return_type;
     int     loop_depth;   /* > 0 when inside a while/for body */
+
+    /* struct type registry */
+    StructDef *struct_defs[MAX_STRUCTS];
+    int        struct_count;
 } SemCtx;
 
 /* ------------------------------------------------------------------ */
@@ -77,6 +82,38 @@ static void scope_add_func(Scope *s, int line, const char *name,
 }
 
 /* ------------------------------------------------------------------ */
+/*  Struct registry helpers                                            */
+/* ------------------------------------------------------------------ */
+
+static StructDef *find_struct(SemCtx *ctx, const char *name) {
+    for (int i = 0; i < ctx->struct_count; i++)
+        if (strcmp(ctx->struct_defs[i]->name, name) == 0)
+            return ctx->struct_defs[i];
+    return NULL;
+}
+
+static void register_struct(SemCtx *ctx, int line, StructDef *sdef) {
+    if (find_struct(ctx, sdef->name))
+        error(line, "redeclaration of struct '%s'", sdef->name);
+    if (ctx->struct_count >= MAX_STRUCTS)
+        error(line, "too many struct definitions");
+    ctx->struct_defs[ctx->struct_count++] = sdef;
+}
+
+/* Replace parser stub StructDefs with the real registered ones.
+   Called on type annotations before they are used for comparison. */
+static void resolve_type(SemCtx *ctx, HtbType *t, int line) {
+    if (t->kind == TYPE_STRUCT && t->sdef) {
+        StructDef *real = find_struct(ctx, t->sdef->name);
+        if (!real)
+            error(line, "undeclared struct type '%s'", t->sdef->name);
+        t->sdef = real;
+    } else if (t->kind == TYPE_ARRAY && t->elem) {
+        resolve_type(ctx, t->elem, line);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /*  Forward declarations                                               */
 /* ------------------------------------------------------------------ */
 
@@ -121,6 +158,24 @@ static void check_expr(SemCtx *ctx, Node *n) {
                 error(n->line, "len() requires an array argument, got %s",
                       type_name(n->call.args[0]->type));
             n->type = make_type(TYPE_INT);
+            break;
+        }
+        /* struct constructor: Name(arg1, arg2, ...) */
+        StructDef *sdef = find_struct(ctx, n->call.name);
+        if (sdef) {
+            if (n->call.arg_count != sdef->field_count)
+                error(n->line, "struct '%s' has %d fields, got %d arguments",
+                      sdef->name, sdef->field_count, n->call.arg_count);
+            for (int i = 0; i < n->call.arg_count; i++) {
+                check_expr(ctx, n->call.args[i]);
+                if (!type_eq(n->call.args[i]->type, sdef->fields[i].type))
+                    error(n->line,
+                          "field '%s' of '%s': expected %s, got %s",
+                          sdef->fields[i].name, sdef->name,
+                          type_name(sdef->fields[i].type),
+                          type_name(n->call.args[i]->type));
+            }
+            n->type = make_struct_type(sdef);
             break;
         }
         Symbol *s = ctx_find(ctx, n->call.name);
@@ -228,6 +283,28 @@ static void check_expr(SemCtx *ctx, Node *n) {
         break;
     }
 
+    case NODE_FIELD_EXPR: {
+        /* object.field — object must be struct type */
+        check_expr(ctx, n->field.object);
+        if (n->field.object->type.kind != TYPE_STRUCT)
+            error(n->line, "field access requires a struct, got %s",
+                  type_name(n->field.object->type));
+        StructDef *sdef = n->field.object->type.sdef;
+        int found = 0;
+        for (int i = 0; i < sdef->field_count; i++) {
+            if (strcmp(sdef->fields[i].name, n->field.field) == 0) {
+                n->type = sdef->fields[i].type;
+                n->field.field_idx = i;
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            error(n->line, "struct '%s' has no field '%s'",
+                  sdef->name, n->field.field);
+        break;
+    }
+
     default:
         error(n->line, "unexpected node kind %d in expression", n->kind);
     }
@@ -246,6 +323,7 @@ static void check_node(SemCtx *ctx, Node *n) {
     switch (n->kind) {
 
     case NODE_VAR_DECL: {
+        resolve_type(ctx, &n->var_decl.decl_type, n->line);
         check_expr(ctx, n->var_decl.init);
         if (!type_eq(n->var_decl.init->type, n->var_decl.decl_type))
             error(n->line, "type mismatch: variable '%s' declared as %s, initialised with %s",
@@ -287,6 +365,33 @@ static void check_node(SemCtx *ctx, Node *n) {
             error(n->line, "array element type is %s, assigned %s",
                   type_name(elem_type),
                   type_name(n->index_assign.value->type));
+        break;
+    }
+
+    case NODE_FIELD_ASSIGN: {
+        /* obj.field = value */
+        check_expr(ctx, n->field_assign.object);
+        check_expr(ctx, n->field_assign.value);
+        if (n->field_assign.object->type.kind != TYPE_STRUCT)
+            error(n->line, "field assignment requires a struct, got %s",
+                  type_name(n->field_assign.object->type));
+        StructDef *sdef = n->field_assign.object->type.sdef;
+        int found = 0;
+        for (int i = 0; i < sdef->field_count; i++) {
+            if (strcmp(sdef->fields[i].name, n->field_assign.field) == 0) {
+                if (!type_eq(n->field_assign.value->type, sdef->fields[i].type))
+                    error(n->line, "field '%s' of '%s' is %s, assigned %s",
+                          n->field_assign.field, sdef->name,
+                          type_name(sdef->fields[i].type),
+                          type_name(n->field_assign.value->type));
+                n->field_assign.field_idx = i;
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            error(n->line, "struct '%s' has no field '%s'",
+                  sdef->name, n->field_assign.field);
         break;
     }
 
@@ -373,6 +478,10 @@ static void check_node(SemCtx *ctx, Node *n) {
         /* handled in two-pass approach (see semantic_check) */
         break;
 
+    case NODE_STRUCT_DECL:
+        /* handled in pass 1 of semantic_check */
+        break;
+
     default:
         error(n->line, "unexpected statement kind %d", n->kind);
     }
@@ -386,10 +495,34 @@ void semantic_check(Node *program) {
     SemCtx ctx = {0};
     ctx.in_function = 0;
 
-    /* Pass 1: register all function signatures in global scope */
+    /* Pass 1a: register all struct definitions */
+    for (int i = 0; i < program->program.count; i++) {
+        Node *d = program->program.decls[i];
+        if (d->kind == NODE_STRUCT_DECL) {
+            /* Build a StructDef from the AST node */
+            StructDef *sdef = malloc(sizeof(StructDef));
+            sdef->name        = d->struct_decl.name;
+            sdef->fields      = d->struct_decl.fields;
+            sdef->field_count = d->struct_decl.field_count;
+            register_struct(&ctx, d->line, sdef);
+        }
+    }
+
+    /* Pass 1b: resolve struct types in struct fields */
+    for (int i = 0; i < ctx.struct_count; i++) {
+        StructDef *sdef = ctx.struct_defs[i];
+        for (int j = 0; j < sdef->field_count; j++)
+            resolve_type(&ctx, &sdef->fields[j].type, 0);
+    }
+
+    /* Pass 1c: register all function signatures in global scope
+       (resolve struct types in param/return types first) */
     for (int i = 0; i < program->program.count; i++) {
         Node *d = program->program.decls[i];
         if (d->kind == NODE_FUNC_DECL) {
+            resolve_type(&ctx, &d->func_decl.return_type, d->line);
+            for (int j = 0; j < d->func_decl.param_count; j++)
+                resolve_type(&ctx, &d->func_decl.params[j].type, d->line);
             scope_add_func(&ctx.global, d->line,
                            d->func_decl.name,
                            d->func_decl.return_type,

@@ -1,0 +1,34 @@
+# Tests Phase 1D features: structs, field access, field assignment, constructors
+
+struct Point:
+    x: int
+    y: int
+
+struct Rect:
+    w: int
+    h: int
+
+fn distance_sq(p: Point) -> int:
+    return p.x * p.x + p.y * p.y
+
+fn area(r: Rect) -> int:
+    return r.w * r.h
+
+fn main() -> int:
+    let p: Point = Point(3, 4)
+    print(p.x)
+    print(p.y)
+
+    p.x = 10
+    print(p.x)
+
+    print(distance_sq(p))
+
+    let r: Rect = Rect(5, 8)
+    print(area(r))
+
+    r.w = 10
+    r.h = 3
+    print(area(r))
+
+    return 0

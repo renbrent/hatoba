@@ -112,12 +112,18 @@ static int count_array_slots(Node *n) {
         c += count_array_slots(n->unary.operand);
         break;
     case NODE_CALL_EXPR:
+        /* struct constructor: reserve slots for fields */
+        if (n->type.kind == TYPE_STRUCT)
+            c += n->call.arg_count;
         for (int i = 0; i < n->call.arg_count; i++)
             c += count_array_slots(n->call.args[i]);
         break;
     case NODE_INDEX_EXPR:
         c += count_array_slots(n->index.array);
         c += count_array_slots(n->index.idx);
+        break;
+    case NODE_FIELD_EXPR:
+        c += count_array_slots(n->field.object);
         break;
     default: break;
     }
@@ -135,6 +141,9 @@ static int count_locals_node(Node *n) {
         break;
     case NODE_INDEX_ASSIGN:
         c = count_array_slots(n->index_assign.value);
+        break;
+    case NODE_FIELD_ASSIGN:
+        c = count_array_slots(n->field_assign.value);
         break;
     case NODE_IF_STMT:
         c += count_locals_block(n->if_stmt.then_block);
@@ -235,6 +244,15 @@ static void collect_strings(GenCtx *g, Node *n) {
         collect_strings(g, n->index_assign.array);
         collect_strings(g, n->index_assign.idx);
         collect_strings(g, n->index_assign.value);
+        break;
+    case NODE_FIELD_EXPR:
+        collect_strings(g, n->field.object);
+        break;
+    case NODE_FIELD_ASSIGN:
+        collect_strings(g, n->field_assign.object);
+        collect_strings(g, n->field_assign.value);
+        break;
+    case NODE_STRUCT_DECL:
         break;
     default: break;
     }
@@ -353,6 +371,18 @@ static void gen_expr(GenCtx *g, Node *n) {
             emit(g, "    mov rax, [rax]");   /* length is first slot */
             break;
         }
+        /* struct constructor: allocate stack slots and store fields */
+        if (n->type.kind == TYPE_STRUCT) {
+            int fc = n->type.sdef->field_count;
+            int base_off = reserve_slots(g, fc);
+            int end_off = base_off + (fc - 1) * 8;
+            for (int i = 0; i < fc; i++) {
+                gen_expr(g, n->call.args[i]);
+                emit(g, "    mov [rbp - %d], rax", end_off - i * 8);
+            }
+            emit(g, "    lea rax, [rbp - %d]", end_off);
+            break;
+        }
         /* evaluate args onto the stack first (right to left is fine;
            we'll pop into the right registers) */
         for (int i = 0; i < n->call.arg_count; i++) {
@@ -403,6 +433,13 @@ static void gen_expr(GenCtx *g, Node *n) {
         emit(g, "    mov rcx, rax");         /* index in rcx */
         emit(g, "    pop rax");              /* base in rax */
         emit(g, "    mov rax, [rax + 8 + rcx*8]");  /* skip length, index */
+        break;
+    }
+
+    case NODE_FIELD_EXPR: {
+        /* object.field: base pointer + field_idx * 8 */
+        gen_expr(g, n->field.object);
+        emit(g, "    mov rax, [rax + %d]", n->field.field_idx * 8);
         break;
     }
 
@@ -601,6 +638,18 @@ static void gen_stmt(GenCtx *g, Node *n) {
         break;
     }
 
+    case NODE_FIELD_ASSIGN: {
+        /* obj.field = value:
+           eval value → push; eval object → rax (pointer);
+           pop value → rdx; store at [rax + field_idx*8] */
+        gen_expr(g, n->field_assign.value);
+        emit(g, "    push rax");             /* save value */
+        gen_expr(g, n->field_assign.object);
+        emit(g, "    pop rdx");              /* value in rdx */
+        emit(g, "    mov [rax + %d], rdx", n->field_assign.field_idx * 8);
+        break;
+    }
+
     default:
         die("codegen: unexpected statement kind %d", n->kind);
     }
@@ -708,7 +757,7 @@ void codegen(Node *program, const char *output_path) {
     emit(&g, "    extern printf");
     emit(&g, "");
 
-    /* emit each function */
+    /* emit each function (skip struct declarations — they have no runtime code) */
     for (int i = 0; i < program->program.count; i++) {
         Node *d = program->program.decls[i];
         if (d->kind == NODE_FUNC_DECL)

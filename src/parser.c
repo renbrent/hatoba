@@ -55,7 +55,12 @@ static HtbType parse_type(Parser *p) {
     if (match_tok(p, TOK_INT_TYPE))       base = make_type(TYPE_INT);
     else if (match_tok(p, TOK_STR_TYPE))  base = make_type(TYPE_STR);
     else if (match_tok(p, TOK_BOOL_TYPE)) base = make_type(TYPE_BOOL);
-    else {
+    else if (at(p, TOK_IDENT)) {
+        /* struct type name — create a stub StructDef; semantic pass resolves */
+        StructDef *stub = calloc(1, sizeof(StructDef));
+        stub->name = str_dup(eat(p, TOK_IDENT)->value);
+        base = make_struct_type(stub);
+    } else {
         error(cur(p)->line, "expected type name, got '%s'", token_name(cur(p)->type));
         base = make_type(TYPE_VOID); /* unreachable */
     }
@@ -165,18 +170,27 @@ static Node *parse_primary(Parser *p) {
     return NULL; /* unreachable */
 }
 
-/* postfix: primary ('[' expr ']')* — handles array indexing */
+/* postfix: primary ('[' expr ']' | '.' IDENT)* — handles array indexing and field access */
 static Node *parse_postfix(Parser *p) {
     Node *base = parse_primary(p);
-    while (at(p, TOK_LBRACKET)) {
+    while (at(p, TOK_LBRACKET) || at(p, TOK_DOT)) {
         int line = cur(p)->line;
-        eat(p, TOK_LBRACKET);
-        Node *idx = parse_expr(p);
-        eat(p, TOK_RBRACKET);
-        Node *n = new_node(NODE_INDEX_EXPR, line);
-        n->index.array = base;
-        n->index.idx   = idx;
-        base = n;
+        if (at(p, TOK_LBRACKET)) {
+            eat(p, TOK_LBRACKET);
+            Node *idx = parse_expr(p);
+            eat(p, TOK_RBRACKET);
+            Node *n = new_node(NODE_INDEX_EXPR, line);
+            n->index.array = base;
+            n->index.idx   = idx;
+            base = n;
+        } else {
+            eat(p, TOK_DOT);
+            char *field = str_dup(eat(p, TOK_IDENT)->value);
+            Node *n = new_node(NODE_FIELD_EXPR, line);
+            n->field.object = base;
+            n->field.field  = field;
+            base = n;
+        }
     }
     return base;
 }
@@ -453,6 +467,18 @@ static Node *parse_assign_or_expr(Parser *p) {
         return n;
     }
 
+    /* field assignment: expr.field followed by '=' */
+    if (expr->kind == NODE_FIELD_EXPR && at(p, TOK_ASSIGN)) {
+        eat(p, TOK_ASSIGN);
+        Node *val = parse_expr(p);
+        eat(p, TOK_NEWLINE);
+        Node *n = new_node(NODE_FIELD_ASSIGN, line);
+        n->field_assign.object = expr->field.object;
+        n->field_assign.field  = expr->field.field;
+        n->field_assign.value  = val;
+        return n;
+    }
+
     /* otherwise it's an expression statement (e.g. function call) */
     eat(p, TOK_NEWLINE);
 
@@ -484,6 +510,42 @@ static Node *parse_stmt(Parser *p) {
         }
         default:           return parse_assign_or_expr(p);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Struct declaration                                                 */
+/* ------------------------------------------------------------------ */
+
+static Node *parse_struct_decl(Parser *p) {
+    int line = cur(p)->line;
+    eat(p, TOK_STRUCT);
+    char *name = str_dup(eat(p, TOK_IDENT)->value);
+    eat(p, TOK_COLON);
+    eat(p, TOK_NEWLINE);
+
+    eat(p, TOK_INDENT);
+    Param *fields = NULL;
+    int fc = 0, fcap = 0;
+    while (!at(p, TOK_DEDENT) && !at(p, TOK_EOF)) {
+        skip_newlines(p);
+        if (at(p, TOK_DEDENT) || at(p, TOK_EOF)) break;
+        if (fc >= fcap) {
+            fcap = fcap ? fcap * 2 : 4;
+            fields = realloc(fields, fcap * sizeof(Param));
+        }
+        fields[fc].name = str_dup(eat(p, TOK_IDENT)->value);
+        eat(p, TOK_COLON);
+        fields[fc].type = parse_type(p);
+        fc++;
+        eat(p, TOK_NEWLINE);
+    }
+    eat(p, TOK_DEDENT);
+
+    Node *n = new_node(NODE_STRUCT_DECL, line);
+    n->struct_decl.name        = name;
+    n->struct_decl.fields      = fields;
+    n->struct_decl.field_count = fc;
+    return n;
 }
 
 /* ------------------------------------------------------------------ */
@@ -546,7 +608,9 @@ Node *parse(TokenArray tokens) {
             cap = cap ? cap * 2 : 8;
             decls = realloc(decls, cap * sizeof(Node *));
         }
-        if (at(&p, TOK_FN))
+        if (at(&p, TOK_STRUCT))
+            decls[count++] = parse_struct_decl(&p);
+        else if (at(&p, TOK_FN))
             decls[count++] = parse_func_decl(&p);
         else
             decls[count++] = parse_stmt(&p);

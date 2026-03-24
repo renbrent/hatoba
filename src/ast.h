@@ -15,48 +15,34 @@ typedef enum {
     TYPE_INT,
     TYPE_STR,
     TYPE_BOOL,
-    TYPE_ARRAY
+    TYPE_ARRAY,
+    TYPE_STRUCT
 } TypeKind;
+
+typedef struct StructDef StructDef;
 
 typedef struct HtbType HtbType;
 struct HtbType {
-    TypeKind  kind;
-    HtbType  *elem;   /* non-NULL only for TYPE_ARRAY */
+    TypeKind    kind;
+    HtbType    *elem;   /* non-NULL only for TYPE_ARRAY */
+    StructDef  *sdef;   /* non-NULL only for TYPE_STRUCT */
 };
 
 /* Construct a scalar type (int, str, bool, void). */
 static inline HtbType make_type(TypeKind k) {
-    return (HtbType){k, NULL};
+    return (HtbType){k, NULL, NULL};
 }
 
 /* Construct an array type.  Heap-allocates a copy of `elem`. */
 static inline HtbType make_array_type(HtbType elem) {
     HtbType *e = malloc(sizeof(HtbType));
     *e = elem;
-    return (HtbType){TYPE_ARRAY, e};
+    return (HtbType){TYPE_ARRAY, e, NULL};
 }
 
-/* Recursive structural equality.  Two types are equal if their kind
-   matches, and for arrays, the element types also match. */
-static inline int type_eq(HtbType a, HtbType b) {
-    if (a.kind != b.kind) return 0;
-    if (a.kind == TYPE_ARRAY) return type_eq(*a.elem, *b.elem);
-    return 1;
-}
-
-/* Human-readable type name.  Uses a static buffer for compound types. */
-static inline const char *type_name(HtbType t) {
-    static char buf[64];
-    switch (t.kind) {
-        case TYPE_INT:   return "int";
-        case TYPE_STR:   return "str";
-        case TYPE_BOOL:  return "bool";
-        case TYPE_VOID:  return "void";
-        case TYPE_ARRAY:
-            snprintf(buf, sizeof(buf), "%s[]", type_name(*t.elem));
-            return buf;
-    }
-    return "?";
+/* Construct a struct type. */
+static inline HtbType make_struct_type(StructDef *sdef) {
+    return (HtbType){TYPE_STRUCT, NULL, sdef};
 }
 
 /* ------------------------------------------------------------------ */
@@ -86,7 +72,10 @@ typedef enum {
     NODE_IDENT,
     NODE_CALL_EXPR,
     NODE_ARRAY_LIT,
-    NODE_INDEX_EXPR
+    NODE_INDEX_EXPR,
+    NODE_STRUCT_DECL,
+    NODE_FIELD_EXPR,
+    NODE_FIELD_ASSIGN
 } NodeKind;
 
 /* ------------------------------------------------------------------ */
@@ -97,6 +86,44 @@ typedef struct {
     char    *name;
     HtbType  type;
 } Param;
+
+/* Struct definition — shared by the AST node and the type system. */
+struct StructDef {
+    char  *name;
+    Param *fields;
+    int    field_count;
+};
+
+/* ------------------------------------------------------------------ */
+/*  Type helpers (placed after StructDef so they can dereference it)   */
+/* ------------------------------------------------------------------ */
+
+/* Recursive structural equality.  Two types are equal if their kind
+   matches, and for arrays, the element types also match.
+   Struct types use nominal equality (same StructDef pointer). */
+static inline int type_eq(HtbType a, HtbType b) {
+    if (a.kind != b.kind) return 0;
+    if (a.kind == TYPE_ARRAY) return type_eq(*a.elem, *b.elem);
+    if (a.kind == TYPE_STRUCT) return a.sdef == b.sdef;
+    return 1;
+}
+
+/* Human-readable type name.  Uses a static buffer for compound types. */
+static inline const char *type_name(HtbType t) {
+    static char buf[64];
+    switch (t.kind) {
+        case TYPE_INT:   return "int";
+        case TYPE_STR:   return "str";
+        case TYPE_BOOL:  return "bool";
+        case TYPE_VOID:  return "void";
+        case TYPE_ARRAY:
+            snprintf(buf, sizeof(buf), "%s[]", type_name(*t.elem));
+            return buf;
+        case TYPE_STRUCT:
+            return t.sdef ? t.sdef->name : "struct";
+    }
+    return "?";
+}
 
 /* ------------------------------------------------------------------ */
 /*  AST node (tagged union)                                            */
@@ -180,6 +207,15 @@ struct Node {
 
         /* NODE_INDEX_EXPR: array[index] */
         struct { Node *array; Node *idx; } index;
+
+        /* NODE_STRUCT_DECL: struct Name: fields... */
+        struct { char *name; Param *fields; int field_count; } struct_decl;
+
+        /* NODE_FIELD_EXPR: object.field */
+        struct { Node *object; char *field; int field_idx; } field;
+
+        /* NODE_FIELD_ASSIGN: object.field = value */
+        struct { Node *object; char *field; Node *value; int field_idx; } field_assign;
     };
 };
 

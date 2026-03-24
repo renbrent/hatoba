@@ -8,6 +8,7 @@ typedef enum {
     TOK_LET, TOK_FN, TOK_RETURN, TOK_IF, TOK_ELIF, TOK_ELSE,
     TOK_WHILE, TOK_FOR, TOK_IN, TOK_RANGE, TOK_BREAK, TOK_CONTINUE,
     TOK_PRINT, TOK_TRUE, TOK_FALSE, TOK_AND, TOK_OR, TOK_NOT,
+    TOK_STRUCT,
     /* type names */
     TOK_INT_TYPE, TOK_STR_TYPE, TOK_BOOL_TYPE,
     /* literals / identifiers */
@@ -18,7 +19,7 @@ typedef enum {
     TOK_ASSIGN,
     /* punctuation */
     TOK_LPAREN, TOK_RPAREN, TOK_LBRACKET, TOK_RBRACKET,
-    TOK_COLON, TOK_COMMA, TOK_ARROW,
+    TOK_COLON, TOK_COMMA, TOK_ARROW, TOK_DOT,
     /* structure */
     TOK_NEWLINE, TOK_INDENT, TOK_DEDENT, TOK_EOF
 } TokenType;
