@@ -1,0 +1,25 @@
+fn main() -> int:
+    # Two consecutive for loops reusing the same variable name
+    let sum: int = 0
+    for i in range(0, 5):
+        sum = sum + i
+    for i in range(0, 3):
+        sum = sum + i
+    print(sum)
+
+    # Variable declared inside if block doesn't leak
+    let x: int = 10
+    if x > 5:
+        let y: int = 42
+        print(y)
+    # y is not accessible here, x still is
+    print(x)
+
+    # Nested for loops with same variable name at different levels
+    let total: int = 0
+    for i in range(0, 3):
+        for i in range(0, 2):
+            total = total + 1
+    print(total)
+
+    return 0

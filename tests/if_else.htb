@@ -1,0 +1,12 @@
+# Test: if/else branching
+fn main() -> int:
+    let x: int = 10
+    if x > 5:
+        print(1)
+    else:
+        print(0)
+    if x < 5:
+        print(1)
+    else:
+        print(0)
+    return 0

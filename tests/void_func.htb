@@ -1,0 +1,16 @@
+# Test: void functions
+fn greet(name: str):
+    print(name)
+
+fn count_down(n: int):
+    let i: int = n
+    while i > 0:
+        print(i)
+        i = i - 1
+    return
+
+fn main() -> int:
+    greet("alice")
+    greet("bob")
+    count_down(3)
+    return 0

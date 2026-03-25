@@ -1,0 +1,9 @@
+# Test: for/range loops
+fn main() -> int:
+    for i in range(0, 5):
+        print(i)
+    let total: int = 0
+    for j in range(1, 6):
+        total = total + j
+    print(total)
+    return 0

@@ -1,0 +1,14 @@
+# Test: elif chains
+fn classify(n: int):
+    if n > 0:
+        print("positive")
+    elif n == 0:
+        print("zero")
+    else:
+        print("negative")
+
+fn main() -> int:
+    classify(42)
+    classify(0)
+    classify(-7)
+    return 0

@@ -1,7 +1,7 @@
 CC     = gcc
 CFLAGS = -Wall -Wextra -std=c11 -g
 
-SRC    = src/main.c src/util.c src/lexer.c src/parser.c src/semantic.c src/codegen.c
+SRC    = src/main.c src/util.c src/lexer.c src/parser.c src/semantic.c src/codegen.c src/debug.c
 OBJ    = $(SRC:.c=.o)
 TARGET = hatoba
 
@@ -14,4 +14,7 @@ src/%.o: src/%.c
 clean:
 	rm -f $(OBJ) $(TARGET)
 
-.PHONY: clean
+test: $(TARGET)
+	@bash tests/run_tests.sh
+
+.PHONY: clean test

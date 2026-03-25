@@ -1,0 +1,15 @@
+# Test: structs - declaration, constructor, field access, field assignment
+
+struct Point:
+    x: int
+    y: int
+
+fn main() -> int:
+    let p: Point = Point(3, 4)
+    print(p.x)
+    print(p.y)
+    p.x = 10
+    print(p.x)
+    p.y = 20
+    print(p.y)
+    return 0

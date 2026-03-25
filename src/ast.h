@@ -110,7 +110,7 @@ static inline int type_eq(HtbType a, HtbType b) {
 
 /* Human-readable type name.  Uses a static buffer for compound types. */
 static inline const char *type_name(HtbType t) {
-    static char buf[64];
+    static char buf[256];
     switch (t.kind) {
         case TYPE_INT:   return "int";
         case TYPE_STR:   return "str";
@@ -209,7 +209,7 @@ struct Node {
         struct { Node *array; Node *idx; } index;
 
         /* NODE_STRUCT_DECL: struct Name: fields... */
-        struct { char *name; Param *fields; int field_count; } struct_decl;
+        struct { StructDef def; } struct_decl;
 
         /* NODE_FIELD_EXPR: object.field */
         struct { Node *object; char *field; int field_idx; } field;

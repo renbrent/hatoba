@@ -1,0 +1,5 @@
+# Test: basic hello world
+fn main() -> int:
+    let msg: str = "Hello, world!"
+    print(msg)
+    return 0

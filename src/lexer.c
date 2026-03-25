@@ -11,14 +11,18 @@ typedef struct {
     int         pos;
     int         line;
 
-    /* indentation stack */
-    int indent_stack[256];
-    int indent_top;
+    /* indentation stack (dynamic) */
+    int *indent_stack;
+    int  indent_top;
+    int  indent_cap;
 
     /* output tokens (dynamic array) */
     Token *tokens;
     int    tok_count;
     int    tok_cap;
+
+    /* error accumulation */
+    ErrorList *errors;
 } Lexer;
 
 /* ------------------------------------------------------------------ */
@@ -81,7 +85,10 @@ static void scan_token(Lexer *l) {
         advance(l);  /* opening quote */
         int start = l->pos;
         while (peek(l) != '"' && peek(l) != '\0' && peek(l) != '\n') advance(l);
-        if (peek(l) != '"') error(l->line, "unterminated string literal");
+        if (peek(l) != '"') {
+            error_add(l->errors, l->line, "unterminated string literal");
+            return;
+        }
         char *val = str_ndup(l->src + start, l->pos - start);
         advance(l);  /* closing quote */
         push_tok(l, TOK_STR_LIT, val);
@@ -160,7 +167,7 @@ static void scan_token(Lexer *l) {
         case ',': push_tok(l, TOK_COMMA, NULL);    break;
         case '.': push_tok(l, TOK_DOT, NULL);      break;
         default:
-            error(l->line, "unexpected character: '%c'", c);
+            error_add(l->errors, l->line, "unexpected character: '%c'", c);
     }
 }
 
@@ -168,14 +175,17 @@ static void scan_token(Lexer *l) {
 /*  Main lexer loop — processes line-by-line for indentation           */
 /* ------------------------------------------------------------------ */
 
-TokenArray lex(const char *source) {
+TokenArray lex(const char *source, ErrorList *errors) {
     Lexer l = {0};
     l.src = source;
     l.len = strlen(source);
     l.pos = 0;
     l.line = 1;
+    l.indent_cap = 32;
+    l.indent_stack = malloc(l.indent_cap * sizeof(int));
     l.indent_stack[0] = 0;
     l.indent_top = 0;
+    l.errors = errors;
 
     while (l.pos < l.len) {
         /* ---- count leading spaces on this line ---- */
@@ -195,6 +205,10 @@ TokenArray lex(const char *source) {
         /* ---- emit INDENT / DEDENT tokens ---- */
         int cur = l.indent_stack[l.indent_top];
         if (indent > cur) {
+            if (l.indent_top + 1 >= l.indent_cap) {
+                l.indent_cap *= 2;
+                l.indent_stack = realloc(l.indent_stack, l.indent_cap * sizeof(int));
+            }
             l.indent_stack[++l.indent_top] = indent;
             push_tok(&l, TOK_INDENT, NULL);
         } else {
@@ -203,7 +217,7 @@ TokenArray lex(const char *source) {
                 push_tok(&l, TOK_DEDENT, NULL);
             }
             if (indent != l.indent_stack[l.indent_top])
-                error(l.line, "inconsistent indentation");
+                error_add(l.errors, l.line, "inconsistent indentation");
         }
 
         /* ---- tokenize the rest of the line ---- */
@@ -227,6 +241,8 @@ TokenArray lex(const char *source) {
     }
 
     push_tok(&l, TOK_EOF, NULL);
+
+    free(l.indent_stack);
 
     TokenArray result;
     result.tokens = l.tokens;

@@ -5,10 +5,6 @@
 /*  Code-generation context                                            */
 /* ------------------------------------------------------------------ */
 
-#define MAX_LOCALS  256
-#define MAX_STRINGS 256
-#define MAX_LOOP_DEPTH 64
-
 /* Register names for System V AMD64 ABI argument passing */
 static const char *arg_regs[] = { "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
 
@@ -20,24 +16,27 @@ typedef struct {
 typedef struct {
     FILE *out;
 
-    /* per-function locals (params + variables) */
-    Local  locals[MAX_LOCALS];
+    /* per-function locals (params + variables) — dynamically grown */
+    Local *locals;
     int    local_count;
+    int    local_cap;
     int    stack_size;      /* total bytes allocated (16-byte aligned) */
 
-    /* string literals collected across the whole program */
-    char  *strings[MAX_STRINGS];
+    /* string literals collected across the whole program — dynamically grown */
+    char **strings;
     int    string_count;
+    int    string_cap;
 
     /* unique label counter */
     int    label_id;
 
-    /* loop label stack for break/continue.
+    /* loop label stack for break/continue — dynamically grown.
        Each nested loop pushes its continue and break target labels.
        'continue' jumps to continue_labels[top], 'break' jumps to break_labels[top]. */
-    int    continue_labels[MAX_LOOP_DEPTH];
-    int    break_labels[MAX_LOOP_DEPTH];
+    int   *continue_labels;
+    int   *break_labels;
     int    loop_depth;
+    int    loop_cap;
 } GenCtx;
 
 /* ------------------------------------------------------------------ */
@@ -60,14 +59,19 @@ static int new_label(GenCtx *g) {
 static int intern_string(GenCtx *g, const char *s) {
     for (int i = 0; i < g->string_count; i++)
         if (strcmp(g->strings[i], s) == 0) return i;
-    if (g->string_count >= MAX_STRINGS) die("too many string literals");
+    if (g->string_count >= g->string_cap) {
+        int new_cap = g->string_cap ? g->string_cap * 2 : 32;
+        g->strings = realloc(g->strings, new_cap * sizeof(char *));
+        g->string_cap = new_cap;
+    }
     g->strings[g->string_count] = str_dup(s);
     return g->string_count++;
 }
 
-/* Find a local variable's rbp offset.  Returns -1 if not found. */
+/* Find a local variable's rbp offset.  Returns -1 if not found.
+   Scans backward so the most recently declared variable wins (block scoping). */
 static int find_local(GenCtx *g, const char *name) {
-    for (int i = 0; i < g->local_count; i++)
+    for (int i = g->local_count - 1; i >= 0; i--)
         if (g->locals[i].name && strcmp(g->locals[i].name, name) == 0)
             return g->locals[i].offset;
     return -1;
@@ -75,7 +79,12 @@ static int find_local(GenCtx *g, const char *name) {
 
 /* Add a local; returns its rbp offset. */
 static int add_local(GenCtx *g, const char *name) {
-    if (g->local_count >= MAX_LOCALS) die("too many local variables");
+    if (g->local_count >= g->local_cap) {
+        int new_cap = g->local_cap ? g->local_cap * 2 : 32;
+        g->locals = realloc(g->locals, new_cap * sizeof(Local));
+        memset(g->locals + g->local_cap, 0, (new_cap - g->local_cap) * sizeof(Local));
+        g->local_cap = new_cap;
+    }
     int off = (g->local_count + 1) * 8;
     g->locals[g->local_count].name   = str_dup(name);
     g->locals[g->local_count].offset = off;
@@ -85,6 +94,13 @@ static int add_local(GenCtx *g, const char *name) {
 
 /* Reserve n anonymous stack slots; returns rbp offset of the first slot. */
 static int reserve_slots(GenCtx *g, int n) {
+    int needed = g->local_count + n;
+    while (needed > g->local_cap) {
+        int new_cap = g->local_cap ? g->local_cap * 2 : 32;
+        g->locals = realloc(g->locals, new_cap * sizeof(Local));
+        memset(g->locals + g->local_cap, 0, (new_cap - g->local_cap) * sizeof(Local));
+        g->local_cap = new_cap;
+    }
     int base_off = (g->local_count + 1) * 8;
     g->local_count += n;
     return base_off;
@@ -495,6 +511,12 @@ static void gen_stmt(GenCtx *g, Node *n) {
         int lbl_end   = new_label(g);
 
         /* push onto loop label stack so break/continue know their targets */
+        if (g->loop_depth >= g->loop_cap) {
+            int new_cap = g->loop_cap ? g->loop_cap * 2 : 16;
+            g->continue_labels = realloc(g->continue_labels, new_cap * sizeof(int));
+            g->break_labels    = realloc(g->break_labels,    new_cap * sizeof(int));
+            g->loop_cap = new_cap;
+        }
         g->continue_labels[g->loop_depth] = lbl_start;
         g->break_labels[g->loop_depth]    = lbl_end;
         g->loop_depth++;
@@ -544,6 +566,12 @@ static void gen_stmt(GenCtx *g, Node *n) {
         int lbl_end      = new_label(g);
 
         /* push loop labels — continue goes to increment, not condition */
+        if (g->loop_depth >= g->loop_cap) {
+            int new_cap = g->loop_cap ? g->loop_cap * 2 : 16;
+            g->continue_labels = realloc(g->continue_labels, new_cap * sizeof(int));
+            g->break_labels    = realloc(g->break_labels,    new_cap * sizeof(int));
+            g->loop_cap = new_cap;
+        }
         g->continue_labels[g->loop_depth] = lbl_continue;
         g->break_labels[g->loop_depth]    = lbl_end;
         g->loop_depth++;
@@ -665,8 +693,12 @@ static void gen_block(GenCtx *g, Node *blk) {
 /* ------------------------------------------------------------------ */
 
 static void gen_func(GenCtx *g, Node *fn) {
-    /* reset locals for this function */
-    memset(g->locals, 0, sizeof(g->locals));
+    /* reset locals for this function — free names but keep the buffer */
+    for (int i = 0; i < g->local_count; i++) {
+        free(g->locals[i].name);
+        g->locals[i].name = NULL;
+        g->locals[i].offset = 0;
+    }
     g->local_count = 0;
 
     /* determine label */
@@ -765,4 +797,14 @@ void codegen(Node *program, const char *output_path) {
     }
 
     fclose(g.out);
+
+    /* cleanup */
+    for (int i = 0; i < g.string_count; i++)
+        free(g.strings[i]);
+    free(g.strings);
+    for (int i = 0; i < g.local_count; i++)
+        free(g.locals[i].name);
+    free(g.locals);
+    free(g.continue_labels);
+    free(g.break_labels);
 }

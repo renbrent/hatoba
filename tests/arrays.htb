@@ -1,0 +1,12 @@
+# Test: arrays - literal, indexing, len, index assignment
+fn main() -> int:
+    let nums: int[] = [10, 20, 30, 40, 50]
+    print(len(nums))
+    print(nums[0])
+    print(nums[2])
+    print(nums[4])
+    nums[2] = 99
+    print(nums[2])
+    let flags: bool[] = [true, false, true]
+    print(len(flags))
+    return 0

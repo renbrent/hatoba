@@ -36,7 +36,7 @@ typedef struct {
 } TokenArray;
 
 /* Tokenize source text.  Caller owns the returned array. */
-TokenArray lex(const char *source);
+TokenArray lex(const char *source, ErrorList *errors);
 
 /* Token-type name (for debug / error messages) */
 const char *token_name(TokenType t);

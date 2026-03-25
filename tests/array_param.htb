@@ -1,0 +1,17 @@
+# Test: arrays passed to functions
+fn sum_array(arr: int[], size: int) -> int:
+    let total: int = 0
+    for i in range(0, size):
+        total = total + arr[i]
+    return total
+
+fn first(arr: int[]) -> int:
+    return arr[0]
+
+fn main() -> int:
+    let nums: int[] = [10, 20, 30]
+    print(sum_array(nums, len(nums)))
+    print(first(nums))
+    let big: int[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    print(sum_array(big, len(big)))
+    return 0

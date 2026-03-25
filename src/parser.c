@@ -5,9 +5,11 @@
 /* ------------------------------------------------------------------ */
 
 typedef struct {
-    Token *tokens;
-    int    count;
-    int    pos;
+    Token     *tokens;
+    int        count;
+    int        pos;
+    ErrorList *errors;
+    int        had_error;
 } Parser;
 
 /* ------------------------------------------------------------------ */
@@ -23,10 +25,21 @@ static int at(Parser *p, TokenType t) {
 }
 
 static Token *eat(Parser *p, TokenType t) {
-    if (cur(p)->type != t)
-        error(cur(p)->line, "expected '%s', got '%s'",
-              token_name(t), token_name(cur(p)->type));
+    if (cur(p)->type != t) {
+        error_add(p->errors, cur(p)->line, "expected '%s', got '%s'",
+                  token_name(t), token_name(cur(p)->type));
+        p->had_error = 1;
+        return cur(p);  /* don't advance — caller gets wrong token */
+    }
     return &p->tokens[p->pos++];
+}
+
+static void synchronize(Parser *p) {
+    while (!at(p, TOK_EOF)) {
+        if (at(p, TOK_NEWLINE)) { p->pos++; return; }
+        if (at(p, TOK_DEDENT))  { return; }
+        p->pos++;
+    }
 }
 
 static int match_tok(Parser *p, TokenType t) {
@@ -61,8 +74,10 @@ static HtbType parse_type(Parser *p) {
         stub->name = str_dup(eat(p, TOK_IDENT)->value);
         base = make_struct_type(stub);
     } else {
-        error(cur(p)->line, "expected type name, got '%s'", token_name(cur(p)->type));
-        base = make_type(TYPE_VOID); /* unreachable */
+        error_add(p->errors, cur(p)->line, "expected type name, got '%s'",
+                  token_name(cur(p)->type));
+        p->had_error = 1;
+        base = make_type(TYPE_VOID);
     }
     /* optional [] suffix for array types: int[], str[], bool[] */
     if (at(p, TOK_LBRACKET) && p->pos + 1 < p->count &&
@@ -166,8 +181,11 @@ static Node *parse_primary(Parser *p) {
         return n;
     }
 
-    error(line, "unexpected token '%s' in expression", token_name(cur(p)->type));
-    return NULL; /* unreachable */
+    error_add(p->errors, line, "unexpected token '%s' in expression",
+              token_name(cur(p)->type));
+    p->had_error = 1;
+    /* return a dummy int literal so the parser can continue */
+    return new_node(NODE_INT_LIT, line);
 }
 
 /* postfix: primary ('[' expr ']' | '.' IDENT)* — handles array indexing and field access */
@@ -292,7 +310,11 @@ static Node *parse_block(Parser *p) {
             cap = cap ? cap * 2 : 8;
             stmts = realloc(stmts, cap * sizeof(Node *));
         }
+        p->had_error = 0;
         stmts[count++] = parse_stmt(p);
+        if (p->had_error) {
+            synchronize(p);
+        }
     }
     eat(p, TOK_DEDENT);
 
@@ -464,6 +486,7 @@ static Node *parse_assign_or_expr(Parser *p) {
         n->index_assign.array = expr->index.array;
         n->index_assign.idx   = expr->index.idx;
         n->index_assign.value = val;
+        free(expr);  /* children moved to index_assign node */
         return n;
     }
 
@@ -476,6 +499,7 @@ static Node *parse_assign_or_expr(Parser *p) {
         n->field_assign.object = expr->field.object;
         n->field_assign.field  = expr->field.field;
         n->field_assign.value  = val;
+        free(expr);  /* children moved to field_assign node */
         return n;
     }
 
@@ -542,9 +566,9 @@ static Node *parse_struct_decl(Parser *p) {
     eat(p, TOK_DEDENT);
 
     Node *n = new_node(NODE_STRUCT_DECL, line);
-    n->struct_decl.name        = name;
-    n->struct_decl.fields      = fields;
-    n->struct_decl.field_count = fc;
+    n->struct_decl.def.name        = name;
+    n->struct_decl.def.fields      = fields;
+    n->struct_decl.def.field_count = fc;
     return n;
 }
 
@@ -596,8 +620,8 @@ static Node *parse_func_decl(Parser *p) {
 /*  Program (top level)                                                */
 /* ------------------------------------------------------------------ */
 
-Node *parse(TokenArray tokens) {
-    Parser p = { tokens.tokens, tokens.count, 0 };
+Node *parse(TokenArray tokens, ErrorList *errors) {
+    Parser p = { tokens.tokens, tokens.count, 0, errors, 0 };
 
     Node **decls = NULL;
     int count = 0, cap = 0;

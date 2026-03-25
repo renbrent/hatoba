@@ -1,0 +1,13 @@
+# Test: break and continue
+fn main() -> int:
+    # break: find first value > 3
+    for i in range(0, 10):
+        if i > 3:
+            print(i)
+            break
+    # continue: skip 5
+    for j in range(0, 8):
+        if j == 5:
+            continue
+        print(j)
+    return 0

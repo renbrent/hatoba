@@ -5,9 +5,10 @@
 #include "parser.h"
 #include "semantic.h"
 #include "codegen.h"
+#include "debug.h"
 
 static void usage(void) {
-    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm]\n");
+    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm] [--dump-ast]\n");
     exit(1);
 }
 
@@ -16,11 +17,14 @@ int main(int argc, char *argv[]) {
 
     const char *input  = NULL;
     const char *output = NULL;
+    int dump_ast = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) {
             if (++i >= argc) usage();
             output = argv[i];
+        } else if (strcmp(argv[i], "--dump-ast") == 0) {
+            dump_ast = 1;
         } else if (!input) {
             input = argv[i];
         } else {
@@ -30,9 +34,11 @@ int main(int argc, char *argv[]) {
     if (!input) usage();
 
     /* default output: replace .htb extension with .asm */
-    char out_buf[512];
+    char *out_buf = NULL;
     if (!output) {
-        strncpy(out_buf, input, sizeof(out_buf) - 5);
+        int len = strlen(input);
+        out_buf = malloc(len + 5);  /* room for ".asm\0" */
+        strcpy(out_buf, input);
         char *dot = strrchr(out_buf, '.');
         if (dot) strcpy(dot, ".asm");
         else     strcat(out_buf, ".asm");
@@ -42,19 +48,64 @@ int main(int argc, char *argv[]) {
     /* read source */
     char *source = read_file(input);
 
+    /* error accumulation across all phases */
+    ErrorList errors;
+    error_list_init(&errors);
+
     /* lex */
-    TokenArray tokens = lex(source);
+    TokenArray tokens = lex(source, &errors);
+    if (errors.count > 0) {
+        error_list_print(&errors, stderr);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 1;
+    }
 
     /* parse */
-    Node *ast = parse(tokens);
+    Node *ast = parse(tokens, &errors);
+    if (errors.count > 0) {
+        error_list_print(&errors, stderr);
+        ast_free(ast);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 1;
+    }
+
+    /* dump AST if requested */
+    if (dump_ast) {
+        ast_dump(ast, 0);
+        ast_free(ast);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 0;
+    }
 
     /* semantic check */
-    semantic_check(ast);
+    semantic_check(ast, &errors);
+    if (errors.count > 0) {
+        error_list_print(&errors, stderr);
+        ast_free(ast);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 1;
+    }
+    error_list_free(&errors);
 
     /* code generation */
     codegen(ast, output);
 
     printf("compiled %s -> %s\n", input, output);
+    ast_free(ast);
+    token_array_free(&tokens);
+    free(out_buf);
     free(source);
     return 0;
 }

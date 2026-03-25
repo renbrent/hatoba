@@ -1,0 +1,21 @@
+# Test: boolean logic operators
+fn main() -> int:
+    let a: bool = true
+    let b: bool = false
+    if a and b:
+        print(1)
+    else:
+        print(0)
+    if a or b:
+        print(1)
+    else:
+        print(0)
+    if not b:
+        print(1)
+    else:
+        print(0)
+    if not a:
+        print(1)
+    else:
+        print(0)
+    return 0

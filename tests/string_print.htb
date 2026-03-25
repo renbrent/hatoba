@@ -1,0 +1,8 @@
+# Test: string variables and printing
+fn main() -> int:
+    let greeting: str = "hello"
+    let name: str = "world"
+    print(greeting)
+    print(name)
+    print("literal string")
+    return 0
