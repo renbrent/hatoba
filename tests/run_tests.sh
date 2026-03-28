@@ -16,8 +16,6 @@ run_one() {
     local base="${src%.htb}"
     local name="$(basename "$base")"
     local expected="${base}.expected"
-    local asm_file="/tmp/hatoba_test_${name}${opt_label}.asm"
-    local obj_file="/tmp/hatoba_test_${name}${opt_label}.o"
     local bin_file="/tmp/hatoba_test_${name}${opt_label}"
 
     if [ ! -f "$expected" ]; then
@@ -25,30 +23,12 @@ run_one() {
         return
     fi
 
-    # Compile .htb -> .asm
-    if ! $HATOBA $opt_flag "$src" -o "$asm_file" >/dev/null 2>&1; then
+    # Compile .htb -> binary directly
+    if ! $HATOBA $opt_flag "$src" -o "$bin_file" >/dev/null 2>&1; then
         echo "  FAIL  $name $opt_label (compilation failed)"
         FAIL=$((FAIL + 1))
         ERRORS="$ERRORS\n  $name $opt_label: compilation failed"
-        rm -f "$asm_file"
-        return
-    fi
-
-    # Assemble
-    if ! nasm -f elf64 "$asm_file" -o "$obj_file" 2>/dev/null; then
-        echo "  FAIL  $name $opt_label (assembly failed)"
-        FAIL=$((FAIL + 1))
-        ERRORS="$ERRORS\n  $name $opt_label: nasm failed"
-        rm -f "$asm_file" "$obj_file"
-        return
-    fi
-
-    # Link
-    if ! gcc -no-pie "$obj_file" -o "$bin_file" 2>/dev/null; then
-        echo "  FAIL  $name $opt_label (link failed)"
-        FAIL=$((FAIL + 1))
-        ERRORS="$ERRORS\n  $name $opt_label: link failed"
-        rm -f "$asm_file" "$obj_file" "$bin_file"
+        rm -f "$bin_file"
         return
     fi
 
@@ -67,7 +47,7 @@ run_one() {
         ERRORS="$ERRORS\n  $name $opt_label: output mismatch"
     fi
 
-    rm -f "$asm_file" "$obj_file" "$bin_file"
+    rm -f "$bin_file"
 }
 
 run_all_opts() {
