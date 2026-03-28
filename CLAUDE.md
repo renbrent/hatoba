@@ -8,71 +8,84 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Build the compiler
 make
 
-# Compile a .htb source file to NASM assembly
-./hatoba <source.htb> [-o output.asm]
-
-# Assemble and link (requires nasm + gcc)
-nasm -f elf64 output.asm -o output.o
-gcc output.o -o output
-
-# Run
+# Compile a .htb source file to a standalone ELF64 binary
+./hatoba source.htb -o output
 ./output
+
+# Or emit NASM assembly text instead
+./hatoba source.htb --emit-asm -o output.asm
 ```
+
+Run tests: `make test` (20 tests x 2 opt levels = 40 total)
 
 Clean: `make clean`
 
+## CLI
+
+```
+hatoba <source.htb> [-o output] [--emit-asm] [--dump-ast] [--dump-ir] [--check] [--fmt] [-O0] [-O1]
+```
+
 ## Architecture
 
-The Hatoba compiler is a single-pass pipeline written in C11:
+The Hatoba compiler is a multi-stage pipeline written in C11:
 
 ```
-source (.htb) → Lexer → Parser → Semantic → Codegen → NASM assembly (.asm)
+source → lex → parse → [process imports] → semantic → lower → [optimize] → emit → ELF64 binary
 ```
 
-Each phase lives in its own `src/` file pair (`*.h` / `*.c`). Phases are invoked sequentially in `src/main.c`.
+### Pipeline stages
 
-### Lexer (`src/lexer.h/.c`)
-Converts source text to a flat token array. Indentation is significant: the lexer maintains an indent-level stack and emits `TOK_INDENT` / `TOK_DEDENT` tokens when indentation increases or decreases. Blank lines and comments are silently skipped. Every logical line ends with `TOK_NEWLINE`.
+| Stage | Files | Description |
+|-------|-------|-------------|
+| Lexer | `lexer.h/.c` | Tokenization with indent/dedent tracking |
+| Parser | `parser.h/.c`, `ast.h` | Recursive-descent, precedence climbing → AST |
+| Modules | `module.h/.c` | Import resolution, declaration merging with qualified names |
+| Semantic | `semantic.h/.c` | Scoped symbol table, type checking, error recovery |
+| Lowering | `lower.h/.c` | AST → three-address IR with basic blocks |
+| Optimizer | `opt.h/.c` | Constant folding, copy propagation, DCE (at `-O1`) |
+| ELF emitter | `emit_elf.h/.c`, `x86enc.h/.c`, `elf64.h/.c` | IR → x86_64 machine code → standalone ELF64 binary |
+| NASM emitter | `emit_nasm.h/.c` | IR → NASM assembly text (via `--emit-asm`) |
+| Utilities | `util.h/.c`, `debug.h/.c` | Error list, AST dump/format/free, token cleanup |
+| IR | `ir.h/.c` | IR data structures, printer, cleanup |
 
-### AST (`src/ast.h`)
-All nodes are a tagged union — a `NodeKind` enum selects which struct member of the union is active. Every node carries a `HtbType` field (`TYPE_INT`, `TYPE_STR`, `TYPE_BOOL`, `TYPE_VOID`) which is `TYPE_VOID` until the semantic pass fills it in.
+All stages are invoked sequentially in `src/main.c`.
 
-### Parser (`src/parser.h/.c`)
-Recursive-descent. One C function per grammar rule. Consumes the token array from the lexer and returns a heap-allocated AST rooted at a `Program` node. The grammar is expression-precedence-climbing for arithmetic/boolean operators:
-```
-expr > comparison > addition > multiplication > unary > primary
-```
+### Key conventions
 
-### Semantic (`src/semantic.h/.c`)
-Two-level scoped symbol table (global scope + per-function scope). Walks the AST, resolves identifiers, annotates every node's `HtbType`, and hard-exits with a line-numbered error on any type mismatch or undeclared variable.
-
-### Codegen (`src/codegen.h/.c`)
-Walks the type-annotated AST and emits NASM x86_64 ELF64 assembly. Key conventions:
 - **Calling convention:** System V AMD64 ABI — args in `rdi, rsi, rdx, rcx, r8, r9`; return in `rax`.
-- **Locals:** 8-byte slots at `[rbp - offset]`; total size rounded up to 16-byte alignment.
-- **String literals:** collected into a `.data` section, labelled `_str0`, `_str1`, …
-- **`print(int)`** emits a `printf` call with format `"%ld\n"`; **`print(str)`** uses `"%s\n"`.
-- Hatoba functions are emitted as `_fn_<name>` labels; `main` is emitted as `main`.
+- **Locals:** IR temps stored as 8-byte slots at `[rbp - offset]`.
+- **No libc:** The ELF emitter includes built-in runtime routines for printing (via `sys_write`) and exit (via `sys_exit`).
+- **Builtins:** `print()`, `len()`, and `exit()` are name-dispatched in semantic check and lowering.
+- **Modules:** `import math` loads `lib/math.htb`, prefixes declarations with `math.` — calls use `math.abs()` syntax. Dots in NASM labels are sanitized to underscores.
 
 ## Language Quick Reference
 
 File extension: `.htb`
 
 ```hatoba
-fn add(a: int, b: int) -> int:
-    return a + b
+import math
+
+struct Point:
+    x: int
+    y: int
+
+fn distance(p: Point) -> int:
+    return math.abs(p.x) + math.abs(p.y)
 
 fn main() -> int:
-    let x: int = 5
-    let msg: str = "hello"
-    print(msg)
-    if x > 3:
-        print(add(x, 1))
-    while x > 0:
-        x = x - 1
+    let nums: int[] = [1, 2, 3]
+    print(len(nums))
+
+    for i in range(0, 5):
+        print(i)
+
+    let p: Point = Point(3, 4)
+    print(distance(p))
     return 0
 ```
 
-Types: `int` (64-bit), `str` (null-terminated), `bool` (`true`/`false`)
-Keywords: `let fn return if else while print true false and or not`
+Types: `int` (64-bit), `str` (null-terminated), `bool` (`true`/`false`), arrays (`int[]`, `bool[]`), structs
+Keywords: `let fn return if elif else while for in range break continue print true false and or not import struct`
+Builtins: `print(value)`, `len(array)`, `exit(code)`
 No semicolons; blocks delimited by indentation.
