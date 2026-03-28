@@ -4,11 +4,13 @@
 #include "lexer.h"
 #include "parser.h"
 #include "semantic.h"
-#include "codegen.h"
+#include "ir.h"
+#include "lower.h"
+#include "emit_nasm.h"
 #include "debug.h"
 
 static void usage(void) {
-    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm] [--dump-ast]\n");
+    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm] [--dump-ast] [--dump-ir]\n");
     exit(1);
 }
 
@@ -18,6 +20,7 @@ int main(int argc, char *argv[]) {
     const char *input  = NULL;
     const char *output = NULL;
     int dump_ast = 0;
+    int dump_ir  = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) {
@@ -25,6 +28,8 @@ int main(int argc, char *argv[]) {
             output = argv[i];
         } else if (strcmp(argv[i], "--dump-ast") == 0) {
             dump_ast = 1;
+        } else if (strcmp(argv[i], "--dump-ir") == 0) {
+            dump_ir = 1;
         } else if (!input) {
             input = argv[i];
         } else {
@@ -99,10 +104,25 @@ int main(int argc, char *argv[]) {
     }
     error_list_free(&errors);
 
-    /* code generation */
-    codegen(ast, output);
+    /* lower AST to IR */
+    IRProg *ir = lower(ast);
+
+    /* dump IR if requested */
+    if (dump_ir) {
+        ir_dump(ir);
+        ir_free(ir);
+        ast_free(ast);
+        token_array_free(&tokens);
+        free(out_buf);
+        free(source);
+        return 0;
+    }
+
+    /* emit NASM assembly from IR */
+    emit_nasm(ir, output);
 
     printf("compiled %s -> %s\n", input, output);
+    ir_free(ir);
     ast_free(ast);
     token_array_free(&tokens);
     free(out_buf);
