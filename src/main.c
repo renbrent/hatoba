@@ -7,10 +7,11 @@
 #include "ir.h"
 #include "lower.h"
 #include "emit_nasm.h"
+#include "opt.h"
 #include "debug.h"
 
 static void usage(void) {
-    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm] [--dump-ast] [--dump-ir]\n");
+    fprintf(stderr, "Usage: hatoba <source.htb> [-o output.asm] [--dump-ast] [--dump-ir] [-O0] [-O1]\n");
     exit(1);
 }
 
@@ -21,6 +22,7 @@ int main(int argc, char *argv[]) {
     const char *output = NULL;
     int dump_ast = 0;
     int dump_ir  = 0;
+    int opt_level = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) {
@@ -30,6 +32,10 @@ int main(int argc, char *argv[]) {
             dump_ast = 1;
         } else if (strcmp(argv[i], "--dump-ir") == 0) {
             dump_ir = 1;
+        } else if (strcmp(argv[i], "-O0") == 0) {
+            opt_level = 0;
+        } else if (strcmp(argv[i], "-O1") == 0) {
+            opt_level = 1;
         } else if (!input) {
             input = argv[i];
         } else {
@@ -106,6 +112,14 @@ int main(int argc, char *argv[]) {
 
     /* lower AST to IR */
     IRProg *ir = lower(ast);
+
+    /* optimization passes */
+    if (opt_level >= 1) {
+        for (int i = 0; i < ir->func_count; i++) {
+            opt_fold_propagate(&ir->funcs[i]);
+            opt_dce(&ir->funcs[i]);
+        }
+    }
 
     /* dump IR if requested */
     if (dump_ir) {
