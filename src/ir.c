@@ -36,6 +36,7 @@ const char *ir_op_name(IROp op) {
     case IR_BRANCH:     return "BRANCH";
     case IR_JUMP:       return "JUMP";
     case IR_RET:        return "RET";
+    case IR_EXIT:       return "EXIT";
     }
     return "???";
 }
@@ -175,6 +176,9 @@ static void dump_inst(IRInst *inst) {
             printf(" t%d", inst->src1);
         else
             printf(" void");
+        break;
+    case IR_EXIT:
+        printf(" t%d", inst->src1);
         break;
     }
     printf("\n");

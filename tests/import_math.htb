@@ -1,0 +1,9 @@
+import math
+
+fn main() -> int:
+    print(math.abs(0 - 5))
+    print(math.abs(3))
+    print(math.min(10, 3))
+    print(math.max(10, 3))
+    print(math.pow(2, 8))
+    return 0

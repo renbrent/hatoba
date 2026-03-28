@@ -10,9 +10,10 @@
 #include "emit_elf.h"
 #include "opt.h"
 #include "debug.h"
+#include "module.h"
 
 static void usage(void) {
-    fprintf(stderr, "Usage: hatoba <source.htb> [-o output] [--emit-asm] [--dump-ast] [--dump-ir] [-O0] [-O1]\n");
+    fprintf(stderr, "Usage: hatoba <source.htb> [-o output] [--emit-asm] [--dump-ast] [--dump-ir] [--check] [--fmt] [-O0] [-O1]\n");
     exit(1);
 }
 
@@ -30,6 +31,8 @@ int main(int argc, char *argv[]) {
     int dump_ir  = 0;
     int opt_level = 0;
     int emit_asm = 0;
+    int check_only = 0;
+    int fmt_only = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) {
@@ -41,6 +44,10 @@ int main(int argc, char *argv[]) {
             dump_ir = 1;
         } else if (strcmp(argv[i], "--emit-asm") == 0) {
             emit_asm = 1;
+        } else if (strcmp(argv[i], "--check") == 0) {
+            check_only = 1;
+        } else if (strcmp(argv[i], "--fmt") == 0) {
+            fmt_only = 1;
         } else if (strcmp(argv[i], "-O0") == 0) {
             opt_level = 0;
         } else if (strcmp(argv[i], "-O1") == 0) {
@@ -101,9 +108,32 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* resolve imports */
+    process_imports(ast, input, argv[0], &errors);
+    if (errors.count > 0) {
+        error_list_print(&errors, stderr);
+        ast_free(ast);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 1;
+    }
+
     /* dump AST if requested */
     if (dump_ast) {
         ast_dump(ast, 0);
+        ast_free(ast);
+        token_array_free(&tokens);
+        error_list_free(&errors);
+        free(out_buf);
+        free(source);
+        return 0;
+    }
+
+    /* format source if requested */
+    if (fmt_only) {
+        ast_format(ast, 0, stdout);
         ast_free(ast);
         token_array_free(&tokens);
         error_list_free(&errors);
@@ -124,6 +154,16 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     error_list_free(&errors);
+
+    /* check-only mode: report OK and exit */
+    if (check_only) {
+        printf("OK\n");
+        ast_free(ast);
+        token_array_free(&tokens);
+        free(out_buf);
+        free(source);
+        return 0;
+    }
 
     /* lower AST to IR */
     IRProg *ir = lower(ast);

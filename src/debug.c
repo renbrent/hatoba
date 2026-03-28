@@ -201,6 +201,257 @@ void ast_dump(Node *n, int level) {
         indent(level + 1); printf("value:\n");
         ast_dump(n->field_assign.value, level + 2);
         break;
+
+    case NODE_IMPORT:
+        printf("Import \"%s\"\n", n->import_stmt.module_name);
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  ast_format — pretty-print AST back to Hatoba source               */
+/* ------------------------------------------------------------------ */
+
+static void fmt_indent(int level, FILE *out) {
+    for (int i = 0; i < level; i++)
+        fprintf(out, "    ");
+}
+
+static void fmt_expr(Node *n, FILE *out);
+
+static void fmt_expr(Node *n, FILE *out) {
+    if (!n) return;
+    switch (n->kind) {
+    case NODE_INT_LIT:
+        fprintf(out, "%" PRId64, n->int_lit.value);
+        break;
+    case NODE_STR_LIT:
+        fprintf(out, "\"%s\"", n->str_lit.value);
+        break;
+    case NODE_BOOL_LIT:
+        fprintf(out, "%s", n->bool_lit.value ? "true" : "false");
+        break;
+    case NODE_IDENT:
+        fprintf(out, "%s", n->ident.name);
+        break;
+    case NODE_BINARY_EXPR:
+        fmt_expr(n->binary.left, out);
+        fprintf(out, " %s ", op_str(n->binary.op));
+        fmt_expr(n->binary.right, out);
+        break;
+    case NODE_UNARY_EXPR:
+        fprintf(out, "%s ", op_str(n->unary.op));
+        fmt_expr(n->unary.operand, out);
+        break;
+    case NODE_CALL_EXPR:
+        fprintf(out, "%s(", n->call.name);
+        for (int i = 0; i < n->call.arg_count; i++) {
+            if (i > 0) fprintf(out, ", ");
+            fmt_expr(n->call.args[i], out);
+        }
+        fprintf(out, ")");
+        break;
+    case NODE_INDEX_EXPR:
+        fmt_expr(n->index.array, out);
+        fprintf(out, "[");
+        fmt_expr(n->index.idx, out);
+        fprintf(out, "]");
+        break;
+    case NODE_FIELD_EXPR:
+        fmt_expr(n->field.object, out);
+        fprintf(out, ".%s", n->field.field);
+        break;
+    case NODE_ARRAY_LIT:
+        fprintf(out, "[");
+        for (int i = 0; i < n->array_lit.count; i++) {
+            if (i > 0) fprintf(out, ", ");
+            fmt_expr(n->array_lit.elems[i], out);
+        }
+        fprintf(out, "]");
+        break;
+    default:
+        fprintf(out, "???");
+        break;
+    }
+}
+
+void ast_format(Node *n, int level, FILE *out) {
+    if (!n) return;
+
+    switch (n->kind) {
+    case NODE_PROGRAM:
+        for (int i = 0; i < n->program.count; i++) {
+            ast_format(n->program.decls[i], level, out);
+            if (i < n->program.count - 1)
+                fprintf(out, "\n");
+        }
+        break;
+
+    case NODE_IMPORT:
+        fmt_indent(level, out);
+        fprintf(out, "import %s\n", n->import_stmt.module_name);
+        break;
+
+    case NODE_STRUCT_DECL:
+        fmt_indent(level, out);
+        fprintf(out, "struct %s:\n", n->struct_decl.def.name);
+        for (int i = 0; i < n->struct_decl.def.field_count; i++) {
+            fmt_indent(level + 1, out);
+            fprintf(out, "%s: %s\n",
+                    n->struct_decl.def.fields[i].name,
+                    type_name(n->struct_decl.def.fields[i].type));
+        }
+        break;
+
+    case NODE_FUNC_DECL:
+        fmt_indent(level, out);
+        fprintf(out, "fn %s(", n->func_decl.name);
+        for (int i = 0; i < n->func_decl.param_count; i++) {
+            if (i > 0) fprintf(out, ", ");
+            fprintf(out, "%s: %s",
+                    n->func_decl.params[i].name,
+                    type_name(n->func_decl.params[i].type));
+        }
+        fprintf(out, ")");
+        if (n->func_decl.return_type.kind != TYPE_VOID)
+            fprintf(out, " -> %s", type_name(n->func_decl.return_type));
+        fprintf(out, ":\n");
+        if (n->func_decl.body)
+            ast_format(n->func_decl.body, level + 1, out);
+        break;
+
+    case NODE_BLOCK:
+        for (int i = 0; i < n->block.count; i++)
+            ast_format(n->block.stmts[i], level, out);
+        break;
+
+    case NODE_VAR_DECL:
+        fmt_indent(level, out);
+        fprintf(out, "let %s: %s = ",
+                n->var_decl.name, type_name(n->var_decl.decl_type));
+        fmt_expr(n->var_decl.init, out);
+        fprintf(out, "\n");
+        break;
+
+    case NODE_ASSIGN:
+        fmt_indent(level, out);
+        fprintf(out, "%s = ", n->assign.name);
+        fmt_expr(n->assign.value, out);
+        fprintf(out, "\n");
+        break;
+
+    case NODE_INDEX_ASSIGN:
+        fmt_indent(level, out);
+        fmt_expr(n->index_assign.array, out);
+        fprintf(out, "[");
+        fmt_expr(n->index_assign.idx, out);
+        fprintf(out, "] = ");
+        fmt_expr(n->index_assign.value, out);
+        fprintf(out, "\n");
+        break;
+
+    case NODE_FIELD_ASSIGN:
+        fmt_indent(level, out);
+        fmt_expr(n->field_assign.object, out);
+        fprintf(out, ".%s = ", n->field_assign.field);
+        fmt_expr(n->field_assign.value, out);
+        fprintf(out, "\n");
+        break;
+
+    case NODE_IF_STMT: {
+        fmt_indent(level, out);
+        fprintf(out, "if ");
+        fmt_expr(n->if_stmt.cond, out);
+        fprintf(out, ":\n");
+        if (n->if_stmt.then_block)
+            ast_format(n->if_stmt.then_block, level + 1, out);
+        /* walk the elif/else chain */
+        Node *cur = n;
+        while (cur->if_stmt.else_block) {
+            Node *eb = cur->if_stmt.else_block;
+            /* elif: else block wraps a single if_stmt */
+            if (eb->kind == NODE_BLOCK &&
+                eb->block.count == 1 &&
+                eb->block.stmts[0]->kind == NODE_IF_STMT) {
+                Node *elif = eb->block.stmts[0];
+                fmt_indent(level, out);
+                fprintf(out, "elif ");
+                fmt_expr(elif->if_stmt.cond, out);
+                fprintf(out, ":\n");
+                if (elif->if_stmt.then_block)
+                    ast_format(elif->if_stmt.then_block, level + 1, out);
+                cur = elif;
+            } else {
+                /* plain else */
+                fmt_indent(level, out);
+                fprintf(out, "else:\n");
+                ast_format(eb, level + 1, out);
+                break;
+            }
+        }
+        break;
+    }
+
+    case NODE_WHILE_STMT:
+        fmt_indent(level, out);
+        fprintf(out, "while ");
+        fmt_expr(n->while_stmt.cond, out);
+        fprintf(out, ":\n");
+        if (n->while_stmt.body)
+            ast_format(n->while_stmt.body, level + 1, out);
+        break;
+
+    case NODE_FOR_STMT:
+        fmt_indent(level, out);
+        fprintf(out, "for %s in range(", n->for_stmt.var);
+        fmt_expr(n->for_stmt.start, out);
+        fprintf(out, ", ");
+        fmt_expr(n->for_stmt.end, out);
+        fprintf(out, "):\n");
+        if (n->for_stmt.body)
+            ast_format(n->for_stmt.body, level + 1, out);
+        break;
+
+    case NODE_BREAK_STMT:
+        fmt_indent(level, out);
+        fprintf(out, "break\n");
+        break;
+
+    case NODE_CONTINUE_STMT:
+        fmt_indent(level, out);
+        fprintf(out, "continue\n");
+        break;
+
+    case NODE_RETURN_STMT:
+        fmt_indent(level, out);
+        if (n->return_stmt.value) {
+            fprintf(out, "return ");
+            fmt_expr(n->return_stmt.value, out);
+        } else {
+            fprintf(out, "return");
+        }
+        fprintf(out, "\n");
+        break;
+
+    case NODE_PRINT_STMT:
+        fmt_indent(level, out);
+        fprintf(out, "print(");
+        fmt_expr(n->print_stmt.value, out);
+        fprintf(out, ")\n");
+        break;
+
+    case NODE_EXPR_STMT:
+        fmt_indent(level, out);
+        fmt_expr(n->expr_stmt.expr, out);
+        fprintf(out, "\n");
+        break;
+
+    default:
+        /* expression nodes should be handled via fmt_expr */
+        fmt_indent(level, out);
+        fmt_expr(n, out);
+        fprintf(out, "\n");
+        break;
     }
 }
 
@@ -359,6 +610,10 @@ void ast_free(Node *n) {
         ast_free(n->field_assign.object);
         free(n->field_assign.field);
         ast_free(n->field_assign.value);
+        break;
+
+    case NODE_IMPORT:
+        free(n->import_stmt.module_name);
         break;
     }
 

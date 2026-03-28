@@ -6,6 +6,15 @@
 
 static const char *arg_regs[] = { "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
 
+/* Replace dots with underscores for NASM label safety.
+   Returns a heap-allocated string; caller must free. */
+static char *sanitize_label(const char *name) {
+    char *buf = str_dup(name);
+    for (char *p = buf; *p; p++)
+        if (*p == '.') *p = '_';
+    return buf;
+}
+
 typedef struct {
     FILE *out;
     int   alloca_offset;  /* running offset for ALLOCA within a function */
@@ -190,10 +199,13 @@ static void emit_inst(EmitCtx *e, IRInst *inst, IRFunc *fn) {
         }
         /* call */
         int is_main = strcmp(inst->str_val, "main") == 0;
-        if (is_main)
+        if (is_main) {
             em(e, "    call main");
-        else
-            em(e, "    call _fn_%s", inst->str_val);
+        } else {
+            char *safe = sanitize_label(inst->str_val);
+            em(e, "    call _fn_%s", safe);
+            free(safe);
+        }
         if (inst->dest >= 0)
             store_temp(e, "rax", inst->dest);
         break;
@@ -249,6 +261,12 @@ static void emit_inst(EmitCtx *e, IRInst *inst, IRFunc *fn) {
         em(e, "    leave");
         em(e, "    ret");
         break;
+
+    case IR_EXIT:
+        load_temp(e, "rdi", inst->src1);
+        em(e, "    mov rax, 60");
+        em(e, "    syscall");
+        break;
     }
 }
 
@@ -259,10 +277,13 @@ static void emit_inst(EmitCtx *e, IRInst *inst, IRFunc *fn) {
 static void emit_func(EmitCtx *e, IRFunc *fn) {
     /* label */
     int is_main = strcmp(fn->name, "main") == 0;
-    if (is_main)
+    if (is_main) {
         em(e, "main:");
-    else
-        em(e, "_fn_%s:", fn->name);
+    } else {
+        char *safe = sanitize_label(fn->name);
+        em(e, "_fn_%s:", safe);
+        free(safe);
+    }
 
     /* prologue */
     em(e, "    push rbp");

@@ -54,7 +54,8 @@ typedef enum {
     /* control flow */
     IR_BRANCH,          /* if src1: goto label, else goto int_val */
     IR_JUMP,            /* goto label                          */
-    IR_RET              /* return src1 (-1 for void)           */
+    IR_RET,             /* return src1 (-1 for void)           */
+    IR_EXIT             /* sys_exit(src1)                      */
 } IROp;
 
 /* ------------------------------------------------------------------ */

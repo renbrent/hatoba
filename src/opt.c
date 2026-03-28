@@ -183,14 +183,14 @@ void opt_fold_propagate(IRFunc *fn) {
 
 /* Is this instruction a terminator? */
 static int is_terminator(IROp op) {
-    return op == IR_RET || op == IR_JUMP || op == IR_BRANCH;
+    return op == IR_RET || op == IR_JUMP || op == IR_BRANCH || op == IR_EXIT;
 }
 
 /* Does this instruction have side effects? (should never be removed) */
 static int has_side_effect(IROp op) {
     return op == IR_STORE || op == IR_CALL ||
            op == IR_PRINT_INT || op == IR_PRINT_STR || op == IR_PRINT_BOOL ||
-           op == IR_BRANCH || op == IR_JUMP || op == IR_RET ||
+           op == IR_BRANCH || op == IR_JUMP || op == IR_RET || op == IR_EXIT ||
            op == IR_PARAM;
 }
 

@@ -223,6 +223,21 @@ static void check_expr(SemCtx *ctx, Node *n) {
             n->type = make_type(TYPE_INT);
             break;
         }
+        /* built-in: exit(code) -> void (never returns) */
+        if (strcmp(n->call.name, "exit") == 0) {
+            if (n->call.arg_count != 1) {
+                error_add(ctx->errors, n->line, "exit() takes exactly 1 argument, got %d",
+                      n->call.arg_count);
+                n->type = make_type(TYPE_VOID);
+                break;
+            }
+            check_expr(ctx, n->call.args[0]);
+            if (n->call.args[0]->type.kind != TYPE_INT)
+                error_add(ctx->errors, n->line, "exit() requires int argument, got %s",
+                      type_name(n->call.args[0]->type));
+            n->type = make_type(TYPE_VOID);
+            break;
+        }
         /* struct constructor: Name(arg1, arg2, ...) */
         StructDef *sdef = find_struct(ctx, n->call.name);
         if (sdef) {

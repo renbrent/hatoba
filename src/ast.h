@@ -75,7 +75,8 @@ typedef enum {
     NODE_INDEX_EXPR,
     NODE_STRUCT_DECL,
     NODE_FIELD_EXPR,
-    NODE_FIELD_ASSIGN
+    NODE_FIELD_ASSIGN,
+    NODE_IMPORT
 } NodeKind;
 
 /* ------------------------------------------------------------------ */
@@ -216,6 +217,9 @@ struct Node {
 
         /* NODE_FIELD_ASSIGN: object.field = value */
         struct { Node *object; char *field; Node *value; int field_idx; } field_assign;
+
+        /* NODE_IMPORT: import <module_name> */
+        struct { char *module_name; } import_stmt;
     };
 };
 

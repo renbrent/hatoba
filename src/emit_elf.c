@@ -646,6 +646,12 @@ static void emit_inst(ElfEmitCtx *e, IRInst *inst, IRFunc *fn, IRProg *prog) {
         x86_leave(c);
         x86_ret(c);
         break;
+
+    case IR_EXIT:
+        load_temp(e, X86_RDI, inst->src1);
+        x86_mov_reg_imm64(c, X86_RAX, 60);  /* sys_exit */
+        x86_syscall(c);
+        break;
     }
 
     (void)prog;

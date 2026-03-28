@@ -210,6 +210,14 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
     }
 
     case NODE_CALL_EXPR: {
+        /* built-in: exit(code) */
+        if (strcmp(n->call.name, "exit") == 0) {
+            int t = lower_expr(ctx, n->call.args[0]);
+            IRInst inst = mkinst(IR_EXIT);
+            inst.src1 = t;
+            emit(ctx, inst);
+            return new_temp(ctx); /* dummy — exit never returns */
+        }
         /* built-in: len(array) */
         if (strcmp(n->call.name, "len") == 0) {
             int tp = lower_expr(ctx, n->call.args[0]);

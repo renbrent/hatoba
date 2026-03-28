@@ -204,10 +204,39 @@ static Node *parse_postfix(Parser *p) {
         } else {
             eat(p, TOK_DOT);
             char *field = str_dup(eat(p, TOK_IDENT)->value);
-            Node *n = new_node(NODE_FIELD_EXPR, line);
-            n->field.object = base;
-            n->field.field  = field;
-            base = n;
+            /* qualified call: IDENT.IDENT(args) — e.g., math.abs(x) */
+            if (base->kind == NODE_IDENT && at(p, TOK_LPAREN)) {
+                char *qname = malloc(strlen(base->ident.name) + 1 +
+                                     strlen(field) + 1);
+                sprintf(qname, "%s.%s", base->ident.name, field);
+                free(base->ident.name);
+                free(base);
+                free(field);
+                eat(p, TOK_LPAREN);
+                Node **args = NULL;
+                int argc = 0, cap = 0;
+                if (!at(p, TOK_RPAREN)) {
+                    do {
+                        if (argc >= cap) {
+                            cap = cap ? cap * 2 : 4;
+                            args = realloc(args, cap * sizeof(Node *));
+                        }
+                        args[argc++] = parse_expr(p);
+                    } while (match_tok(p, TOK_COMMA));
+                }
+                eat(p, TOK_RPAREN);
+                Node *n = new_node(NODE_CALL_EXPR, line);
+                n->call.name      = qname;
+                n->call.args      = args;
+                n->call.arg_count = argc;
+                base = n;
+            } else {
+                /* struct field access (existing behavior) */
+                Node *n = new_node(NODE_FIELD_EXPR, line);
+                n->field.object = base;
+                n->field.field  = field;
+                base = n;
+            }
         }
     }
     return base;
@@ -632,7 +661,15 @@ Node *parse(TokenArray tokens, ErrorList *errors) {
             cap = cap ? cap * 2 : 8;
             decls = realloc(decls, cap * sizeof(Node *));
         }
-        if (at(&p, TOK_STRUCT))
+        if (at(&p, TOK_IMPORT)) {
+            int line = cur(&p)->line;
+            eat(&p, TOK_IMPORT);
+            char *name = str_dup(eat(&p, TOK_IDENT)->value);
+            eat(&p, TOK_NEWLINE);
+            Node *n = new_node(NODE_IMPORT, line);
+            n->import_stmt.module_name = name;
+            decls[count++] = n;
+        } else if (at(&p, TOK_STRUCT))
             decls[count++] = parse_struct_decl(&p);
         else if (at(&p, TOK_FN))
             decls[count++] = parse_func_decl(&p);

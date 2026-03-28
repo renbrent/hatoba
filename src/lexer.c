@@ -66,6 +66,7 @@ static const Keyword keywords[] = {
     {"or",       TOK_OR},       {"not",      TOK_NOT},
     {"int",      TOK_INT_TYPE}, {"str",      TOK_STR_TYPE},
     {"bool",     TOK_BOOL_TYPE},{"struct",   TOK_STRUCT},
+    {"import",   TOK_IMPORT},
     {NULL, 0}
 };
 
@@ -275,6 +276,7 @@ const char *token_name(TokenType t) {
         case TOK_OR:        return "or";
         case TOK_NOT:       return "not";
         case TOK_STRUCT:    return "struct";
+        case TOK_IMPORT:    return "import";
         case TOK_INT_TYPE:  return "int";
         case TOK_STR_TYPE:  return "str";
         case TOK_BOOL_TYPE: return "bool";
