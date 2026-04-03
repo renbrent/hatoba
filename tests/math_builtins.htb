@@ -1,0 +1,24 @@
+# Test: math builtins - sqrt, sin, cos, floor, ceil
+
+fn main() -> int:
+    let a: float = 4.0
+    print(sqrt(a))
+
+    let b: float = 3.7
+    print(floor(b))
+
+    let c: float = 3.2
+    print(ceil(c))
+
+    let d: float = 0.0
+    print(sin(d))
+    print(cos(d))
+
+    let e: float = 9.0
+    print(sqrt(e))
+
+    let f: float = 2.5
+    print(floor(f))
+    print(ceil(f))
+
+    return 0

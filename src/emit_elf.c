@@ -50,6 +50,10 @@ typedef struct {
     int      rt_print_int;
     int      rt_print_str;
     int      rt_print_bool;
+    int      rt_print_float;
+    int      rt_strlen;
+    int      rt_alloc;
+    int      rt_str_concat;
     int      rt_start;
 
     /* Per-function state */
@@ -60,6 +64,8 @@ typedef struct {
     int      data_newline;       /* "\n" */
     int      data_true;          /* "true\n" */
     int      data_false;         /* "false\n" */
+    int      data_dot;           /* "." */
+    int      data_minus;         /* "-" */
 } ElfEmitCtx;
 
 /* ------------------------------------------------------------------ */
@@ -399,6 +405,354 @@ static void emit_runtime_print_bool(ElfEmitCtx *e) {
     add_patch(e, fp);
 }
 
+/*
+ * _htb_print_float(rdi = bitcast double as int64):
+ *   Prints a floating-point number with 6 decimal places followed by newline.
+ */
+static void emit_runtime_print_float(ElfEmitCtx *e) {
+    e->rt_print_float = e->code.len;
+    CodeBuf *c = &e->code;
+
+    x86_push(c, X86_RBP);
+    x86_mov_reg_reg(c, X86_RBP, X86_RSP);
+    x86_sub_reg_imm(c, X86_RSP, 64);
+    x86_push(c, X86_RBX);
+    x86_push(c, X86_R12);
+
+    /* Move bitcast int64 to XMM0 via stack */
+    x86_mov_mem_reg(c, X86_RBP, -8, X86_RDI);
+    x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, -8);
+
+    /* Check sign: test bit 63 of rdi */
+    x86_test_reg_reg(c, X86_RDI, X86_RDI);
+    int jns_patch = c->len;
+    (void)jns_patch;
+    codebuf_emit(c, 0x0F); codebuf_emit(c, 0x89); /* jns rel32 */
+    int jns_rel_pos = c->len;
+    codebuf_emit(c, 0); codebuf_emit(c, 0); codebuf_emit(c, 0); codebuf_emit(c, 0);
+
+    /* Negative: print '-', negate the double */
+    x86_mov_reg_imm64(c, X86_RAX, 1);
+    x86_mov_reg_imm64(c, X86_RDI, 1);
+    x86_mov_reg_imm64(c, X86_RSI, 0); /* placeholder for minus addr */
+    int minus_patch = c->len - 8;
+    x86_mov_reg_imm64(c, X86_RDX, 1);
+    x86_syscall(c);
+
+    /* Negate: flip sign bit */
+    x86_mov_reg_mem(c, X86_RAX, X86_RBP, -8);
+    x86_btc_reg_imm(c, X86_RAX, 63);
+    x86_mov_mem_reg(c, X86_RBP, -8, X86_RAX);
+    x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, -8);
+
+    /* Patch jns */
+    {
+        int target = c->len;
+        int32_t rel = target - (jns_rel_pos + 4);
+        memcpy(c->code + jns_rel_pos, &rel, 4);
+    }
+
+    /* Integer part: cvttsd2si rbx, xmm0 */
+    x86_cvttsd2si(c, X86_RBX, X86_XMM0);
+
+    /* Fractional part: xmm0 - (double)rbx, then *1000000 */
+    x86_cvtsi2sd(c, X86_XMM1, X86_RBX);
+    x86_movsd_mem_xmm(c, X86_RBP, -16, X86_XMM1);
+    x86_subsd(c, X86_XMM0, X86_RBP, -16);
+
+    /* Multiply by 1000000.0 */
+    x86_mov_reg_imm64(c, X86_RAX, 0x412E848000000000LL); /* 1000000.0 */
+    x86_mov_mem_reg(c, X86_RBP, -16, X86_RAX);
+    x86_mulsd(c, X86_XMM0, X86_RBP, -16);
+
+    /* r12 = fractional digits */
+    x86_cvttsd2si(c, X86_R12, X86_XMM0);
+
+    /* Abs(fractional) */
+    x86_cmp_reg_imm(c, X86_R12, 0);
+    int jge2_patch = c->len + 2;
+    x86_jge_rel32(c, 0);
+    x86_neg_reg(c, X86_R12);
+    {
+        int target = c->len;
+        int32_t rel = target - (jge2_patch + 4);
+        memcpy(c->code + jge2_patch, &rel, 4);
+    }
+
+    /* --- Format integer part --- */
+    x86_lea_reg_mem(c, X86_RSI, X86_RBP, -24);
+    x86_xor_reg_reg(c, X86_RCX, X86_RCX);
+    x86_mov_reg_reg(c, X86_RAX, X86_RBX);
+
+    x86_cmp_reg_imm(c, X86_RAX, 0);
+    int jne_int_patch = c->len + 2;
+    x86_jne_rel32(c, 0);
+
+    /* zero */
+    x86_dec_reg(c, X86_RSI);
+    codebuf_emit(c, 0xC6); codebuf_emit(c, 0x06); codebuf_emit(c, '0');
+    x86_inc_reg(c, X86_RCX);
+    int jmp_int_done_patch = c->len + 1;
+    x86_jmp_rel32(c, 0);
+
+    /* digit loop */
+    {
+        int target = c->len;
+        int32_t rel = target - (jne_int_patch + 4);
+        memcpy(c->code + jne_int_patch, &rel, 4);
+    }
+
+    x86_mov_reg_imm64(c, X86_R8, 10);
+    int int_loop = c->len;
+    x86_xor_reg_reg(c, X86_RDX, X86_RDX);
+    x86_div_reg(c, X86_R8);
+    x86_add_reg_imm(c, X86_RDX, '0');
+    x86_dec_reg(c, X86_RSI);
+    codebuf_emit(c, 0x88); codebuf_emit(c, 0x16); /* mov [rsi], dl */
+    x86_inc_reg(c, X86_RCX);
+    x86_test_reg_reg(c, X86_RAX, X86_RAX);
+    {
+        int32_t rel = int_loop - (c->len + 6);
+        x86_jne_rel32(c, rel);
+    }
+
+    {
+        int target = c->len;
+        int32_t rel = target - (jmp_int_done_patch + 4);
+        memcpy(c->code + jmp_int_done_patch, &rel, 4);
+    }
+
+    /* Write integer part */
+    x86_mov_reg_reg(c, X86_RDX, X86_RCX);
+    x86_mov_reg_imm64(c, X86_RAX, 1);
+    x86_mov_reg_imm64(c, X86_RDI, 1);
+    x86_syscall(c);
+
+    /* Write '.' */
+    x86_mov_reg_imm64(c, X86_RAX, 1);
+    x86_mov_reg_imm64(c, X86_RDI, 1);
+    x86_mov_reg_imm64(c, X86_RSI, 0); /* placeholder for dot addr */
+    int dot_patch = c->len - 8;
+    x86_mov_reg_imm64(c, X86_RDX, 1);
+    x86_syscall(c);
+
+    /* --- Format fractional part (6 digits, zero-padded) --- */
+    x86_lea_reg_mem(c, X86_RSI, X86_RBP, -24);
+    x86_mov_reg_reg(c, X86_RAX, X86_R12);
+    x86_mov_reg_imm64(c, X86_R8, 10);
+    for (int digit = 0; digit < 6; digit++) {
+        x86_xor_reg_reg(c, X86_RDX, X86_RDX);
+        x86_div_reg(c, X86_R8);
+        x86_add_reg_imm(c, X86_RDX, '0');
+        x86_dec_reg(c, X86_RSI);
+        codebuf_emit(c, 0x88); codebuf_emit(c, 0x16);
+    }
+
+    /* Write fractional part */
+    x86_mov_reg_imm64(c, X86_RAX, 1);
+    x86_mov_reg_imm64(c, X86_RDI, 1);
+    x86_mov_reg_imm64(c, X86_RDX, 6);
+    x86_syscall(c);
+
+    /* Write newline */
+    x86_mov_reg_imm64(c, X86_RAX, 1);
+    x86_mov_reg_imm64(c, X86_RDI, 1);
+    x86_mov_reg_imm64(c, X86_RSI, 0); /* placeholder for newline addr */
+    int nl_patch = c->len - 8;
+    x86_mov_reg_imm64(c, X86_RDX, 1);
+    x86_syscall(c);
+
+    /* Patch data addresses */
+    Patch mp = {0};
+    mp.code_pos = minus_patch;
+    mp.type = PATCH_DATA_ADDR;
+    mp.block_idx = e->data_minus;
+    add_patch(e, mp);
+
+    Patch dp = {0};
+    dp.code_pos = dot_patch;
+    dp.type = PATCH_DATA_ADDR;
+    dp.block_idx = e->data_dot;
+    add_patch(e, dp);
+
+    Patch npatch = {0};
+    npatch.code_pos = nl_patch;
+    npatch.type = PATCH_DATA_ADDR;
+    npatch.block_idx = e->data_newline;
+    add_patch(e, npatch);
+
+    x86_pop(c, X86_R12);
+    x86_pop(c, X86_RBX);
+    x86_leave(c);
+    x86_ret(c);
+}
+
+/*
+ * _htb_strlen(rdi = str_ptr) -> rax = length:
+ *   Counts bytes until null terminator.  Leaf function, no frame.
+ */
+static void emit_runtime_strlen(ElfEmitCtx *e) {
+    e->rt_strlen = e->code.len;
+    CodeBuf *c = &e->code;
+
+    /* xor rax, rax */
+    x86_xor_reg_reg(c, X86_RAX, X86_RAX);
+
+    /* loop: cmp byte [rdi], 0 */
+    int loop_top = c->len;
+    codebuf_emit(c, 0x80); codebuf_emit(c, 0x3F); codebuf_emit(c, 0x00);
+
+    /* je done (short) */
+    int je_done = c->len;
+    codebuf_emit(c, 0x74); codebuf_emit(c, 0x00);
+
+    x86_inc_reg(c, X86_RDI);
+    x86_inc_reg(c, X86_RAX);
+
+    /* jmp loop (short) */
+    codebuf_emit(c, 0xEB);
+    codebuf_emit(c, (uint8_t)(int8_t)(loop_top - (c->len + 1)));
+
+    /* done: patch je */
+    c->code[je_done + 1] = (uint8_t)(c->len - (je_done + 2));
+
+    x86_ret(c);
+}
+
+/*
+ * _htb_alloc(rdi = size) -> rax = ptr:
+ *   Bump allocator using brk syscall.
+ */
+static void emit_runtime_alloc(ElfEmitCtx *e) {
+    e->rt_alloc = e->code.len;
+    CodeBuf *c = &e->code;
+
+    x86_push(c, X86_RBX);
+    x86_push(c, X86_R12);
+
+    /* save size */
+    x86_mov_reg_reg(c, X86_RBX, X86_RDI);
+
+    /* brk(0) */
+    x86_xor_reg_reg(c, X86_RDI, X86_RDI);
+    x86_mov_reg_imm64(c, X86_RAX, 12);
+    x86_syscall(c);
+    x86_mov_reg_reg(c, X86_R12, X86_RAX); /* save current break */
+
+    /* brk(current + size) */
+    x86_mov_reg_reg(c, X86_RDI, X86_RAX);
+    x86_add_reg_reg(c, X86_RDI, X86_RBX);
+    x86_mov_reg_imm64(c, X86_RAX, 12);
+    x86_syscall(c);
+
+    /* return old break */
+    x86_mov_reg_reg(c, X86_RAX, X86_R12);
+
+    x86_pop(c, X86_R12);
+    x86_pop(c, X86_RBX);
+    x86_ret(c);
+}
+
+/*
+ * _htb_str_concat(rdi = s1, rsi = s2) -> rax = new_str:
+ *   Concatenates two null-terminated strings into a freshly allocated buffer.
+ */
+static void emit_runtime_str_concat(ElfEmitCtx *e) {
+    e->rt_str_concat = e->code.len;
+    CodeBuf *c = &e->code;
+
+    x86_push(c, X86_RBX);
+    x86_push(c, X86_R12);
+    x86_push(c, X86_R13);
+    x86_push(c, X86_R14);
+    x86_sub_reg_imm(c, X86_RSP, 8); /* align stack to 16 */
+
+    /* save s1, s2 */
+    x86_mov_reg_reg(c, X86_R12, X86_RDI); /* r12 = s1 */
+    x86_mov_reg_reg(c, X86_R13, X86_RSI); /* r13 = s2 */
+
+    /* strlen(s1): rdi already = s1 */
+    {
+        int32_t rel = e->rt_strlen - (c->len + 5);
+        x86_call_rel32(c, rel);
+    }
+    x86_mov_reg_reg(c, X86_RBX, X86_RAX); /* rbx = len(s1) */
+
+    /* strlen(s2) */
+    x86_mov_reg_reg(c, X86_RDI, X86_R13);
+    {
+        int32_t rel = e->rt_strlen - (c->len + 5);
+        x86_call_rel32(c, rel);
+    }
+    x86_mov_reg_reg(c, X86_R14, X86_RAX); /* r14 = len(s2) */
+
+    /* alloc(len1 + len2 + 1) */
+    x86_mov_reg_reg(c, X86_RDI, X86_RBX);
+    x86_add_reg_reg(c, X86_RDI, X86_R14);
+    x86_inc_reg(c, X86_RDI);
+    {
+        int32_t rel = e->rt_alloc - (c->len + 5);
+        x86_call_rel32(c, rel);
+    }
+    /* rax = new buffer */
+
+    /* copy s1 bytes */
+    x86_mov_reg_reg(c, X86_RDI, X86_RAX);  /* dst = buffer */
+    x86_mov_reg_reg(c, X86_RSI, X86_R12);  /* src = s1 */
+    x86_mov_reg_reg(c, X86_RCX, X86_RBX);  /* count = len(s1) */
+    x86_mov_reg_reg(c, X86_R12, X86_RAX);  /* save buffer ptr (overwrites s1) */
+
+    /* test rcx, rcx; je s2_copy */
+    x86_test_reg_reg(c, X86_RCX, X86_RCX);
+    int je_s2 = c->len + 2; /* skip 0F 84 */
+    x86_je_rel32(c, 0);
+
+    /* s1_loop: */
+    int s1_loop = c->len;
+    codebuf_emit(c, 0x0F); codebuf_emit(c, 0xB6); codebuf_emit(c, 0x16); /* movzx edx, byte [rsi] */
+    codebuf_emit(c, 0x88); codebuf_emit(c, 0x17); /* mov byte [rdi], dl */
+    x86_inc_reg(c, X86_RSI);
+    x86_inc_reg(c, X86_RDI);
+    x86_dec_reg(c, X86_RCX);
+    {
+        int32_t rel = s1_loop - (c->len + 6);
+        x86_jne_rel32(c, rel);
+    }
+
+    /* s2_copy: patch je */
+    {
+        int target = c->len;
+        int32_t rel = target - (je_s2 + 4);
+        memcpy(c->code + je_s2, &rel, 4);
+    }
+
+    /* copy s2 bytes + null terminator */
+    x86_mov_reg_reg(c, X86_RSI, X86_R13);  /* src = s2 */
+    x86_mov_reg_reg(c, X86_RCX, X86_R14);  /* count = len(s2) */
+    x86_inc_reg(c, X86_RCX);               /* +1 for null */
+
+    int s2_loop = c->len;
+    codebuf_emit(c, 0x0F); codebuf_emit(c, 0xB6); codebuf_emit(c, 0x16); /* movzx edx, byte [rsi] */
+    codebuf_emit(c, 0x88); codebuf_emit(c, 0x17); /* mov byte [rdi], dl */
+    x86_inc_reg(c, X86_RSI);
+    x86_inc_reg(c, X86_RDI);
+    x86_dec_reg(c, X86_RCX);
+    {
+        int32_t rel = s2_loop - (c->len + 6);
+        x86_jne_rel32(c, rel);
+    }
+
+    /* return buffer */
+    x86_mov_reg_reg(c, X86_RAX, X86_R12);
+
+    x86_add_reg_imm(c, X86_RSP, 8);
+    x86_pop(c, X86_R14);
+    x86_pop(c, X86_R13);
+    x86_pop(c, X86_R12);
+    x86_pop(c, X86_RBX);
+    x86_ret(c);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Instruction emission                                               */
 /* ------------------------------------------------------------------ */
@@ -477,6 +831,67 @@ static void emit_inst(ElfEmitCtx *e, IRInst *inst, IRFunc *fn, IRProg *prog) {
         store_temp(e, X86_RAX, inst->dest);
         break;
 
+    /* --- Float constant --- */
+    case IR_CONST_FLOAT: {
+        /* int_val holds the bitcast double; store as 64-bit immediate */
+        x86_mov_reg_imm64(c, X86_RAX, inst->int_val);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+    }
+
+    /* --- Float arithmetic --- */
+    case IR_FADD:
+        x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_addsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src2));
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_FSUB:
+        x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_subsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src2));
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_FMUL:
+        x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_mulsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src2));
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_FDIV:
+        x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_divsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src2));
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_FNEG:
+        /* Flip sign bit (bit 63) of the bitcast int64 */
+        load_temp(e, X86_RAX, inst->src1);
+        x86_btc_reg_imm(c, X86_RAX, 63);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    /* --- Float comparisons --- */
+    case IR_FCMP_EQ: case IR_FCMP_NE: case IR_FCMP_LT:
+    case IR_FCMP_GT: case IR_FCMP_LE: case IR_FCMP_GE: {
+        x86_movsd_xmm_mem(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_ucomisd(c, X86_XMM0, X86_RBP, temp_disp(inst->src2));
+        int cc;
+        switch (inst->op) {
+        case IR_FCMP_EQ: cc = X86_CC_E;  break;
+        case IR_FCMP_NE: cc = X86_CC_NE; break;
+        case IR_FCMP_LT: cc = X86_CC_B;  break;  /* below (unsigned) */
+        case IR_FCMP_GT: cc = X86_CC_A;  break;  /* above (unsigned) */
+        case IR_FCMP_LE: cc = X86_CC_BE; break;  /* below or equal */
+        case IR_FCMP_GE: cc = X86_CC_AE; break;  /* above or equal */
+        default: cc = X86_CC_E; break;
+        }
+        x86_setcc(c, cc, X86_RAX);
+        x86_movzx_reg_reg8(c, X86_RAX, X86_RAX);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+    }
+
     case IR_CMP_EQ: case IR_CMP_NE: case IR_CMP_LT:
     case IR_CMP_GT: case IR_CMP_LE: case IR_CMP_GE: {
         load_temp(e, X86_RAX, inst->src1);
@@ -512,6 +927,44 @@ static void emit_inst(ElfEmitCtx *e, IRInst *inst, IRFunc *fn, IRProg *prog) {
     case IR_NOT:
         load_temp(e, X86_RAX, inst->src1);
         x86_xor_reg_imm(c, X86_RAX, 1);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_BIT_AND:
+        load_temp(e, X86_RAX, inst->src1);
+        x86_and_reg_mem(c, X86_RAX, X86_RBP, temp_disp(inst->src2));
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_BIT_OR:
+        load_temp(e, X86_RAX, inst->src1);
+        x86_or_reg_mem(c, X86_RAX, X86_RBP, temp_disp(inst->src2));
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_BIT_XOR:
+        load_temp(e, X86_RAX, inst->src1);
+        x86_xor_reg_mem(c, X86_RAX, X86_RBP, temp_disp(inst->src2));
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_BIT_NOT:
+        load_temp(e, X86_RAX, inst->src1);
+        x86_not_reg(c, X86_RAX);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_SHL:
+        load_temp(e, X86_RAX, inst->src1);
+        load_temp(e, X86_RCX, inst->src2);
+        x86_shl_reg_cl(c, X86_RAX);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+
+    case IR_SHR:
+        load_temp(e, X86_RAX, inst->src1);
+        load_temp(e, X86_RCX, inst->src2);
+        x86_sar_reg_cl(c, X86_RAX);
         store_temp(e, X86_RAX, inst->dest);
         break;
 
@@ -603,6 +1056,59 @@ static void emit_inst(ElfEmitCtx *e, IRInst *inst, IRFunc *fn, IRProg *prog) {
         break;
     }
 
+    case IR_PRINT_FLOAT: {
+        load_temp(e, X86_RDI, inst->src1);
+        Patch p = {0};
+        p.code_pos = c->len + 1;
+        p.type = PATCH_RUNTIME;
+        p.runtime_offset = e->rt_print_float;
+        x86_call_rel32(c, 0);
+        add_patch(e, p);
+        break;
+    }
+
+    case IR_STRLEN: {
+        load_temp(e, X86_RDI, inst->src1);
+        Patch p = {0};
+        p.code_pos = c->len + 1;
+        p.type = PATCH_RUNTIME;
+        p.runtime_offset = e->rt_strlen;
+        x86_call_rel32(c, 0);
+        add_patch(e, p);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+    }
+
+    case IR_STR_INDEX: {
+        /* str[idx] -> 1-char string in alloca buffer */
+        load_temp(e, X86_RAX, inst->src1);   /* str ptr */
+        load_temp(e, X86_RCX, inst->src2);   /* idx */
+        x86_add_reg_reg(c, X86_RAX, X86_RCX); /* rax = &str[idx] */
+        /* movzx edx, byte [rax] */
+        codebuf_emit(c, 0x0F); codebuf_emit(c, 0xB6); codebuf_emit(c, 0x10);
+        /* load dest (buffer ptr from alloca) into r11 */
+        load_temp(e, X86_R11, inst->dest);
+        /* mov byte [r11], dl */
+        codebuf_emit(c, 0x41); codebuf_emit(c, 0x88); codebuf_emit(c, 0x13);
+        /* mov byte [r11+1], 0 */
+        codebuf_emit(c, 0x41); codebuf_emit(c, 0xC6); codebuf_emit(c, 0x43);
+        codebuf_emit(c, 0x01); codebuf_emit(c, 0x00);
+        break;
+    }
+
+    case IR_STR_CONCAT: {
+        load_temp(e, X86_RDI, inst->src1);
+        load_temp(e, X86_RSI, inst->src2);
+        Patch p = {0};
+        p.code_pos = c->len + 1;
+        p.type = PATCH_RUNTIME;
+        p.runtime_offset = e->rt_str_concat;
+        x86_call_rel32(c, 0);
+        add_patch(e, p);
+        store_temp(e, X86_RAX, inst->dest);
+        break;
+    }
+
     case IR_BRANCH: {
         load_temp(e, X86_RAX, inst->src1);
         x86_cmp_reg_imm(c, X86_RAX, 0);
@@ -651,6 +1157,38 @@ static void emit_inst(ElfEmitCtx *e, IRInst *inst, IRFunc *fn, IRProg *prog) {
         load_temp(e, X86_RDI, inst->src1);
         x86_mov_reg_imm64(c, X86_RAX, 60);  /* sys_exit */
         x86_syscall(c);
+        break;
+
+    case IR_SQRT:
+        /* sqrtsd xmm0, [src1]; movsd [dest], xmm0 */
+        x86_sqrtsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src1));
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_SIN:
+        /* fld [src1]; fsin; fstp [dest] */
+        x86_fld_mem(c, X86_RBP, temp_disp(inst->src1));
+        x86_fsin(c);
+        x86_fstp_mem(c, X86_RBP, temp_disp(inst->dest));
+        break;
+
+    case IR_COS:
+        /* fld [src1]; fcos; fstp [dest] */
+        x86_fld_mem(c, X86_RBP, temp_disp(inst->src1));
+        x86_fcos(c);
+        x86_fstp_mem(c, X86_RBP, temp_disp(inst->dest));
+        break;
+
+    case IR_FLOOR:
+        /* roundsd xmm0, [src1], 0x09 (floor); movsd [dest], xmm0 */
+        x86_roundsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src1), 0x09);
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
+        break;
+
+    case IR_CEIL:
+        /* roundsd xmm0, [src1], 0x0A (ceil); movsd [dest], xmm0 */
+        x86_roundsd(c, X86_XMM0, X86_RBP, temp_disp(inst->src1), 0x0A);
+        x86_movsd_mem_xmm(c, X86_RBP, temp_disp(inst->dest), X86_XMM0);
         break;
     }
 
@@ -715,6 +1253,8 @@ void emit_elf(IRProg *prog, const char *output_path) {
     e.data_newline = data_add(&e, "\n", 1);
     e.data_true = data_add(&e, "true\n", 5);
     e.data_false = data_add(&e, "false\n", 6);
+    e.data_dot = data_add(&e, ".", 1);
+    e.data_minus = data_add(&e, "-", 1);
 
     /* Add user string pool to .data */
     int *string_offsets = NULL;
@@ -728,6 +1268,10 @@ void emit_elf(IRProg *prog, const char *output_path) {
     emit_runtime_print_int(&e);
     emit_runtime_print_str(&e);
     emit_runtime_print_bool(&e);
+    emit_runtime_print_float(&e);
+    emit_runtime_strlen(&e);
+    emit_runtime_alloc(&e);
+    emit_runtime_str_concat(&e);
 
     /* --- Emit user functions --- */
     e.func_offsets = malloc(prog->func_count * sizeof(int));

@@ -183,6 +183,10 @@ static void check_expr(SemCtx *ctx, Node *n) {
         n->type = make_type(TYPE_INT);
         break;
 
+    case NODE_FLOAT_LIT:
+        n->type = make_type(TYPE_FLOAT);
+        break;
+
     case NODE_STR_LIT:
         n->type = make_type(TYPE_STR);
         break;
@@ -217,8 +221,9 @@ static void check_expr(SemCtx *ctx, Node *n) {
                 break;
             }
             check_expr(ctx, n->call.args[0]);
-            if (n->call.args[0]->type.kind != TYPE_ARRAY)
-                error_add(ctx->errors, n->line, "len() requires an array argument, got %s",
+            if (n->call.args[0]->type.kind != TYPE_ARRAY &&
+                n->call.args[0]->type.kind != TYPE_STR)
+                error_add(ctx->errors, n->line, "len() requires array or str argument, got %s",
                       type_name(n->call.args[0]->type));
             n->type = make_type(TYPE_INT);
             break;
@@ -236,6 +241,25 @@ static void check_expr(SemCtx *ctx, Node *n) {
                 error_add(ctx->errors, n->line, "exit() requires int argument, got %s",
                       type_name(n->call.args[0]->type));
             n->type = make_type(TYPE_VOID);
+            break;
+        }
+        /* built-in math: sqrt/sin/cos/floor/ceil(float) -> float */
+        if (strcmp(n->call.name, "sqrt") == 0 ||
+            strcmp(n->call.name, "sin") == 0 ||
+            strcmp(n->call.name, "cos") == 0 ||
+            strcmp(n->call.name, "floor") == 0 ||
+            strcmp(n->call.name, "ceil") == 0) {
+            if (n->call.arg_count != 1) {
+                error_add(ctx->errors, n->line, "%s() takes exactly 1 argument, got %d",
+                      n->call.name, n->call.arg_count);
+                n->type = make_type(TYPE_FLOAT);
+                break;
+            }
+            check_expr(ctx, n->call.args[0]);
+            if (n->call.args[0]->type.kind != TYPE_FLOAT)
+                error_add(ctx->errors, n->line, "%s() requires float argument, got %s",
+                      n->call.name, type_name(n->call.args[0]->type));
+            n->type = make_type(TYPE_FLOAT);
             break;
         }
         /* struct constructor: Name(arg1, arg2, ...) */
@@ -292,14 +316,19 @@ static void check_expr(SemCtx *ctx, Node *n) {
     case NODE_UNARY_EXPR:
         check_expr(ctx, n->unary.operand);
         if (n->unary.op == TOK_MINUS) {
-            if (n->unary.operand->type.kind != TYPE_INT)
-                error_add(ctx->errors, n->line, "unary '-' requires int operand");
-            n->type = make_type(TYPE_INT);
+            if (n->unary.operand->type.kind != TYPE_INT &&
+                n->unary.operand->type.kind != TYPE_FLOAT)
+                error_add(ctx->errors, n->line, "unary '-' requires int or float operand");
+            n->type = n->unary.operand->type;
         } else if (n->unary.op == TOK_NOT) {
             if (n->unary.operand->type.kind != TYPE_BOOL &&
                 n->unary.operand->type.kind != TYPE_INT)
                 error_add(ctx->errors, n->line, "'not' requires bool or int operand");
             n->type = make_type(TYPE_BOOL);
+        } else if (n->unary.op == TOK_TILDE) {
+            if (n->unary.operand->type.kind != TYPE_INT)
+                error_add(ctx->errors, n->line, "'~' requires int operand");
+            n->type = make_type(TYPE_INT);
         }
         break;
 
@@ -310,19 +339,33 @@ static void check_expr(SemCtx *ctx, Node *n) {
         HtbType rt = n->binary.right->type;
         int op = n->binary.op;
 
-        /* arithmetic: int OP int -> int */
+        /* arithmetic: int OP int -> int, float OP float -> float, str + str -> str */
         if (op == TOK_PLUS || op == TOK_MINUS ||
-            op == TOK_STAR || op == TOK_SLASH || op == TOK_PERCENT) {
+            op == TOK_STAR || op == TOK_SLASH) {
+            if (op == TOK_PLUS && lt.kind == TYPE_STR && rt.kind == TYPE_STR)
+                n->type = make_type(TYPE_STR);
+            else if (lt.kind == TYPE_FLOAT && rt.kind == TYPE_FLOAT)
+                n->type = make_type(TYPE_FLOAT);
+            else if (lt.kind == TYPE_INT && rt.kind == TYPE_INT)
+                n->type = make_type(TYPE_INT);
+            else {
+                error_add(ctx->errors, n->line, "arithmetic requires matching int or float operands, got %s and %s",
+                      type_name(lt), type_name(rt));
+                n->type = make_type(TYPE_INT);
+            }
+        }
+        else if (op == TOK_PERCENT) {
             if (lt.kind != TYPE_INT || rt.kind != TYPE_INT)
-                error_add(ctx->errors, n->line, "arithmetic requires int operands, got %s and %s",
+                error_add(ctx->errors, n->line, "modulo requires int operands, got %s and %s",
                       type_name(lt), type_name(rt));
             n->type = make_type(TYPE_INT);
         }
-        /* comparison: int OP int -> bool */
+        /* comparison: int/float OP int/float -> bool */
         else if (op == TOK_LT || op == TOK_GT ||
                  op == TOK_LEQ || op == TOK_GEQ) {
-            if (lt.kind != TYPE_INT || rt.kind != TYPE_INT)
-                error_add(ctx->errors, n->line, "comparison requires int operands");
+            if (!((lt.kind == TYPE_INT && rt.kind == TYPE_INT) ||
+                  (lt.kind == TYPE_FLOAT && rt.kind == TYPE_FLOAT)))
+                error_add(ctx->errors, n->line, "comparison requires matching int or float operands");
             n->type = make_type(TYPE_BOOL);
         }
         /* equality: same type -> bool */
@@ -339,6 +382,14 @@ static void check_expr(SemCtx *ctx, Node *n) {
                 error_add(ctx->errors, n->line, "'%s' requires bool or int operands",
                       op == TOK_AND ? "and" : "or");
             n->type = make_type(TYPE_BOOL);
+        }
+        /* bitwise: int OP int -> int */
+        else if (op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET ||
+                 op == TOK_SHL || op == TOK_SHR) {
+            if (lt.kind != TYPE_INT || rt.kind != TYPE_INT)
+                error_add(ctx->errors, n->line, "bitwise operator requires int operands, got %s and %s",
+                      type_name(lt), type_name(rt));
+            n->type = make_type(TYPE_INT);
         }
         break;
     }
@@ -365,9 +416,16 @@ static void check_expr(SemCtx *ctx, Node *n) {
     }
 
     case NODE_INDEX_EXPR: {
-        /* array[index] — array must be array type, index must be int */
+        /* array[index] or str[index] */
         check_expr(ctx, n->index.array);
         check_expr(ctx, n->index.idx);
+        if (n->index.array->type.kind == TYPE_STR) {
+            if (n->index.idx->type.kind != TYPE_INT)
+                error_add(ctx->errors, n->line, "string index must be int, got %s",
+                      type_name(n->index.idx->type));
+            n->type = make_type(TYPE_STR);
+            break;
+        }
         if (n->index.array->type.kind != TYPE_ARRAY) {
             error_add(ctx->errors, n->line, "indexing requires an array, got %s",
                   type_name(n->index.array->type));
@@ -583,9 +641,10 @@ static void check_node(SemCtx *ctx, Node *n) {
     case NODE_PRINT_STMT:
         check_expr(ctx, n->print_stmt.value);
         if (n->print_stmt.value->type.kind != TYPE_INT &&
+            n->print_stmt.value->type.kind != TYPE_FLOAT &&
             n->print_stmt.value->type.kind != TYPE_STR &&
             n->print_stmt.value->type.kind != TYPE_BOOL)
-            error_add(ctx->errors, n->line, "print requires int, str, or bool argument");
+            error_add(ctx->errors, n->line, "print requires int, float, str, or bool argument");
         break;
 
     case NODE_EXPR_STMT:

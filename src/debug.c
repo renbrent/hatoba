@@ -24,6 +24,12 @@ static const char *op_str(int op) {
         case TOK_AND:     return "and";
         case TOK_OR:      return "or";
         case TOK_NOT:     return "not";
+        case TOK_AMP:     return "&";
+        case TOK_PIPE:    return "|";
+        case TOK_CARET:   return "^";
+        case TOK_TILDE:   return "~";
+        case TOK_SHL:     return "<<";
+        case TOK_SHR:     return ">>";
         default:          return "?";
     }
 }
@@ -151,6 +157,10 @@ void ast_dump(Node *n, int level) {
         printf("IntLit %" PRId64 "\n", n->int_lit.value);
         break;
 
+    case NODE_FLOAT_LIT:
+        printf("FloatLit %f\n", n->float_lit.value);
+        break;
+
     case NODE_STR_LIT:
         printf("StrLit \"%s\"\n", n->str_lit.value);
         break;
@@ -224,6 +234,9 @@ static void fmt_expr(Node *n, FILE *out) {
     switch (n->kind) {
     case NODE_INT_LIT:
         fprintf(out, "%" PRId64, n->int_lit.value);
+        break;
+    case NODE_FLOAT_LIT:
+        fprintf(out, "%g", n->float_lit.value);
         break;
     case NODE_STR_LIT:
         fprintf(out, "\"%s\"", n->str_lit.value);
@@ -559,6 +572,9 @@ void ast_free(Node *n) {
         break;
 
     case NODE_INT_LIT:
+        break;
+
+    case NODE_FLOAT_LIT:
         break;
 
     case NODE_STR_LIT:

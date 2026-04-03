@@ -352,6 +352,34 @@ void x86_xor_reg_reg(CodeBuf *c, int dst, int src) {
     emit_modrm_rr(c, src, dst);
 }
 
+/* not reg — REX.W F7 /2 */
+void x86_not_reg(CodeBuf *c, int reg) {
+    emit_rex_w(c, 0, reg);
+    codebuf_emit(c, 0xF7);
+    emit_modrm_rr(c, 2, reg);
+}
+
+/* xor reg, [base + disp32] — REX.W 33 /r */
+void x86_xor_reg_mem(CodeBuf *c, int reg, int base, int32_t disp) {
+    emit_rex_w(c, reg, base);
+    codebuf_emit(c, 0x33);
+    emit_modrm_mem(c, reg, base, disp);
+}
+
+/* shl reg, cl — REX.W D3 /4 */
+void x86_shl_reg_cl(CodeBuf *c, int reg) {
+    emit_rex_w(c, 0, reg);
+    codebuf_emit(c, 0xD3);
+    emit_modrm_rr(c, 4, reg);
+}
+
+/* sar reg, cl — REX.W D3 /7 */
+void x86_sar_reg_cl(CodeBuf *c, int reg) {
+    emit_rex_w(c, 0, reg);
+    codebuf_emit(c, 0xD3);
+    emit_modrm_rr(c, 7, reg);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Stack                                                              */
 /* ------------------------------------------------------------------ */
@@ -425,4 +453,163 @@ void x86_ret(CodeBuf *c) {
 void x86_syscall(CodeBuf *c) {
     codebuf_emit(c, 0x0F);
     codebuf_emit(c, 0x05);
+}
+
+/* btc reg, imm8 — REX.W 0F BA /7 ib */
+void x86_btc_reg_imm(CodeBuf *c, int reg, uint8_t bit) {
+    emit_rex_w(c, 0, reg);
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0xBA);
+    emit_modrm_rr(c, 7, reg);
+    codebuf_emit(c, bit);
+}
+
+/* ------------------------------------------------------------------ */
+/*  SSE2 scalar double instructions                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * SSE2 memory-operand encoding helper.
+ * The XMM instructions use the same ModR/M encoding as GPR instructions,
+ * with the xmm register number (0-7) in the reg field.
+ */
+
+/* movsd xmm, [base + disp32] — F2 0F 10 /r */
+void x86_movsd_xmm_mem(CodeBuf *c, int xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    /* Need REX if base is extended register (R8-R15) */
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x10);
+    emit_modrm_mem(c, xmm, base, disp);
+}
+
+/* movsd [base + disp32], xmm — F2 0F 11 /r */
+void x86_movsd_mem_xmm(CodeBuf *c, int base, int32_t disp, int xmm) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x11);
+    emit_modrm_mem(c, xmm, base, disp);
+}
+
+/* addsd xmm, [base + disp32] — F2 0F 58 /r */
+void x86_addsd(CodeBuf *c, int dst_xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x58);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+}
+
+/* subsd xmm, [base + disp32] — F2 0F 5C /r */
+void x86_subsd(CodeBuf *c, int dst_xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x5C);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+}
+
+/* mulsd xmm, [base + disp32] — F2 0F 59 /r */
+void x86_mulsd(CodeBuf *c, int dst_xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x59);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+}
+
+/* divsd xmm, [base + disp32] — F2 0F 5E /r */
+void x86_divsd(CodeBuf *c, int dst_xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x5E);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+}
+
+/* ucomisd xmm, [base + disp32] — 66 0F 2E /r */
+void x86_ucomisd(CodeBuf *c, int xmm1, int base, int32_t disp) {
+    codebuf_emit(c, 0x66);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x2E);
+    emit_modrm_mem(c, xmm1, base, disp);
+}
+
+/* cvttsd2si gpr, xmm — F2 REX.W 0F 2C /r (mod=11) */
+void x86_cvttsd2si(CodeBuf *c, int gpr, int xmm) {
+    codebuf_emit(c, 0xF2);
+    codebuf_emit(c, rex(1, is_ext(gpr), 0, is_ext(xmm)));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x2C);
+    emit_modrm_rr(c, gpr, xmm);
+}
+
+/* cvtsi2sd xmm, gpr — F2 REX.W 0F 2A /r (mod=11) */
+void x86_cvtsi2sd(CodeBuf *c, int xmm, int gpr) {
+    codebuf_emit(c, 0xF2);
+    codebuf_emit(c, rex(1, is_ext(xmm), 0, is_ext(gpr)));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x2A);
+    emit_modrm_rr(c, xmm, gpr);
+}
+
+/* sqrtsd xmm, [base + disp32] — F2 0F 51 /r */
+void x86_sqrtsd(CodeBuf *c, int dst_xmm, int base, int32_t disp) {
+    codebuf_emit(c, 0xF2);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x51);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+}
+
+/* roundsd xmm, [base + disp32], mode — 66 0F 3A 0B /r ib */
+/* mode=0x09 for floor (round toward -inf), mode=0x0A for ceil (round toward +inf) */
+void x86_roundsd(CodeBuf *c, int dst_xmm, int base, int32_t disp, uint8_t mode) {
+    codebuf_emit(c, 0x66);
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0x0F);
+    codebuf_emit(c, 0x3A);
+    codebuf_emit(c, 0x0B);
+    emit_modrm_mem(c, dst_xmm, base, disp);
+    codebuf_emit(c, mode);
+}
+
+/* fld qword [base + disp32] — DD /0 */
+void x86_fld_mem(CodeBuf *c, int base, int32_t disp) {
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0xDD);
+    emit_modrm_mem(c, 0, base, disp);
+}
+
+/* fstp qword [base + disp32] — DD /3 */
+void x86_fstp_mem(CodeBuf *c, int base, int32_t disp) {
+    if (is_ext(base))
+        codebuf_emit(c, rex(0, 0, 0, 1));
+    codebuf_emit(c, 0xDD);
+    emit_modrm_mem(c, 3, base, disp);
+}
+
+/* fsin — D9 FE */
+void x86_fsin(CodeBuf *c) {
+    codebuf_emit(c, 0xD9);
+    codebuf_emit(c, 0xFE);
+}
+
+/* fcos — D9 FF */
+void x86_fcos(CodeBuf *c) {
+    codebuf_emit(c, 0xD9);
+    codebuf_emit(c, 0xFF);
 }

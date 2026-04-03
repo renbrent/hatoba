@@ -16,6 +16,18 @@ const char *ir_op_name(IROp op) {
     case IR_DIV:        return "DIV";
     case IR_MOD:        return "MOD";
     case IR_NEG:        return "NEG";
+    case IR_CONST_FLOAT: return "CONST_FLOAT";
+    case IR_FADD:       return "FADD";
+    case IR_FSUB:       return "FSUB";
+    case IR_FMUL:       return "FMUL";
+    case IR_FDIV:       return "FDIV";
+    case IR_FNEG:       return "FNEG";
+    case IR_FCMP_EQ:    return "FCMP_EQ";
+    case IR_FCMP_NE:    return "FCMP_NE";
+    case IR_FCMP_LT:    return "FCMP_LT";
+    case IR_FCMP_GT:    return "FCMP_GT";
+    case IR_FCMP_LE:    return "FCMP_LE";
+    case IR_FCMP_GE:    return "FCMP_GE";
     case IR_CMP_EQ:     return "CMP_EQ";
     case IR_CMP_NE:     return "CMP_NE";
     case IR_CMP_LT:     return "CMP_LT";
@@ -25,6 +37,12 @@ const char *ir_op_name(IROp op) {
     case IR_AND:        return "AND";
     case IR_OR:         return "OR";
     case IR_NOT:        return "NOT";
+    case IR_BIT_AND:    return "BIT_AND";
+    case IR_BIT_OR:     return "BIT_OR";
+    case IR_BIT_XOR:    return "BIT_XOR";
+    case IR_BIT_NOT:    return "BIT_NOT";
+    case IR_SHL:        return "SHL";
+    case IR_SHR:        return "SHR";
     case IR_ALLOCA:     return "ALLOCA";
     case IR_LOAD:       return "LOAD";
     case IR_STORE:      return "STORE";
@@ -33,10 +51,19 @@ const char *ir_op_name(IROp op) {
     case IR_PRINT_INT:  return "PRINT_INT";
     case IR_PRINT_STR:  return "PRINT_STR";
     case IR_PRINT_BOOL: return "PRINT_BOOL";
+    case IR_PRINT_FLOAT: return "PRINT_FLOAT";
+    case IR_STRLEN:     return "STRLEN";
+    case IR_STR_INDEX:  return "STR_INDEX";
+    case IR_STR_CONCAT: return "STR_CONCAT";
     case IR_BRANCH:     return "BRANCH";
     case IR_JUMP:       return "JUMP";
     case IR_RET:        return "RET";
     case IR_EXIT:       return "EXIT";
+    case IR_SQRT:       return "SQRT";
+    case IR_SIN:        return "SIN";
+    case IR_COS:        return "COS";
+    case IR_FLOOR:      return "FLOOR";
+    case IR_CEIL:       return "CEIL";
     }
     return "???";
 }
@@ -118,6 +145,12 @@ static void dump_inst(IRInst *inst) {
     case IR_CONST_BOOL:
         printf(" %ld", (long)inst->int_val);
         break;
+    case IR_CONST_FLOAT: {
+        double dval;
+        memcpy(&dval, &inst->int_val, sizeof(dval));
+        printf(" %f", dval);
+        break;
+    }
     case IR_CONST_STR:
         printf(" \"%s\"", inst->str_val);
         break;
@@ -125,13 +158,27 @@ static void dump_inst(IRInst *inst) {
         printf(" t%d", inst->src1);
         break;
     case IR_ADD: case IR_SUB: case IR_MUL: case IR_DIV: case IR_MOD:
+    case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
     case IR_CMP_EQ: case IR_CMP_NE: case IR_CMP_LT: case IR_CMP_GT:
     case IR_CMP_LE: case IR_CMP_GE:
+    case IR_FCMP_EQ: case IR_FCMP_NE: case IR_FCMP_LT: case IR_FCMP_GT:
+    case IR_FCMP_LE: case IR_FCMP_GE:
     case IR_AND: case IR_OR:
+    case IR_BIT_AND: case IR_BIT_OR: case IR_BIT_XOR:
+    case IR_SHL: case IR_SHR:
+    case IR_STR_INDEX: case IR_STR_CONCAT:
         printf(" t%d, t%d", inst->src1, inst->src2);
         break;
     case IR_NEG:
+    case IR_FNEG:
     case IR_NOT:
+    case IR_BIT_NOT:
+    case IR_STRLEN:
+    case IR_SQRT:
+    case IR_SIN:
+    case IR_COS:
+    case IR_FLOOR:
+    case IR_CEIL:
         printf(" t%d", inst->src1);
         break;
     case IR_ALLOCA:
@@ -162,6 +209,7 @@ static void dump_inst(IRInst *inst) {
     case IR_PRINT_INT:
     case IR_PRINT_STR:
     case IR_PRINT_BOOL:
+    case IR_PRINT_FLOAT:
         printf(" t%d", inst->src1);
         break;
     case IR_BRANCH:

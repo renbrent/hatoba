@@ -22,6 +22,22 @@ typedef enum {
     IR_MOD,             /* dest = src1 % src2                  */
     IR_NEG,             /* dest = -src1                        */
 
+    /* float arithmetic */
+    IR_CONST_FLOAT,     /* dest = double (bitcast in int_val)  */
+    IR_FADD,            /* dest = src1 + src2 (float)          */
+    IR_FSUB,            /* dest = src1 - src2 (float)          */
+    IR_FMUL,            /* dest = src1 * src2 (float)          */
+    IR_FDIV,            /* dest = src1 / src2 (float)          */
+    IR_FNEG,            /* dest = -src1       (float)          */
+
+    /* float comparison (result is 0 or 1, stored as int) */
+    IR_FCMP_EQ,         /* dest = (src1 == src2) (float)       */
+    IR_FCMP_NE,         /* dest = (src1 != src2) (float)       */
+    IR_FCMP_LT,         /* dest = (src1 <  src2) (float)       */
+    IR_FCMP_GT,         /* dest = (src1 >  src2) (float)       */
+    IR_FCMP_LE,         /* dest = (src1 <= src2) (float)       */
+    IR_FCMP_GE,         /* dest = (src1 >= src2) (float)       */
+
     /* comparison (result is 0 or 1) */
     IR_CMP_EQ,          /* dest = (src1 == src2)               */
     IR_CMP_NE,          /* dest = (src1 != src2)               */
@@ -34,6 +50,14 @@ typedef enum {
     IR_AND,             /* dest = src1 & src2                  */
     IR_OR,              /* dest = src1 | src2                  */
     IR_NOT,             /* dest = src1 ^ 1                     */
+
+    /* bitwise */
+    IR_BIT_AND,         /* dest = src1 & src2  (bitwise)       */
+    IR_BIT_OR,          /* dest = src1 | src2  (bitwise)       */
+    IR_BIT_XOR,         /* dest = src1 ^ src2  (bitwise)       */
+    IR_BIT_NOT,         /* dest = ~src1        (bitwise)       */
+    IR_SHL,             /* dest = src1 << src2                 */
+    IR_SHR,             /* dest = src1 >> src2 (arithmetic)    */
 
     /* memory */
     IR_ALLOCA,          /* dest = stack ptr to int_val bytes   */
@@ -50,12 +74,25 @@ typedef enum {
     IR_PRINT_INT,       /* printf("%ld\n", src1)               */
     IR_PRINT_STR,       /* printf("%s\n",  src1)               */
     IR_PRINT_BOOL,      /* print "true"/"false" for src1       */
+    IR_PRINT_FLOAT,     /* print float value of src1           */
+
+    /* string operations */
+    IR_STRLEN,          /* dest = strlen(src1)                 */
+    IR_STR_INDEX,       /* *dest = src1[src2]; char->str buf   */
+    IR_STR_CONCAT,      /* dest = src1 + src2 (heap alloc)     */
 
     /* control flow */
     IR_BRANCH,          /* if src1: goto label, else goto int_val */
     IR_JUMP,            /* goto label                          */
     IR_RET,             /* return src1 (-1 for void)           */
-    IR_EXIT             /* sys_exit(src1)                      */
+    IR_EXIT,            /* sys_exit(src1)                      */
+
+    /* math builtins (float -> float) */
+    IR_SQRT,            /* dest = sqrt(src1)                   */
+    IR_SIN,             /* dest = sin(src1)                    */
+    IR_COS,             /* dest = cos(src1)                    */
+    IR_FLOOR,           /* dest = floor(src1)                  */
+    IR_CEIL             /* dest = ceil(src1)                   */
 } IROp;
 
 /* ------------------------------------------------------------------ */

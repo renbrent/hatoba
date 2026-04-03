@@ -1,0 +1,15 @@
+# Test: string operations - len, indexing, concatenation
+fn main() -> int:
+    let s: str = "hello"
+    print(len(s))
+    print(s[0])
+    print(s[4])
+    let a: str = "foo"
+    let b: str = "bar"
+    let c: str = a + b
+    print(c)
+    print(len(c))
+    let d: str = "x" + "y" + "z"
+    print(d)
+    print(len(d))
+    return 0

@@ -132,6 +132,11 @@ static IROp binop_to_ir(int tok) {
     case TOK_GEQ:     return IR_CMP_GE;
     case TOK_AND:     return IR_AND;
     case TOK_OR:      return IR_OR;
+    case TOK_AMP:     return IR_BIT_AND;
+    case TOK_PIPE:    return IR_BIT_OR;
+    case TOK_CARET:   return IR_BIT_XOR;
+    case TOK_SHL:     return IR_SHL;
+    case TOK_SHR:     return IR_SHR;
     default:          die("lower: unknown binary op %d", tok);
     }
     return IR_ADD; /* unreachable */
@@ -166,6 +171,17 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
         return t;
     }
 
+    case NODE_FLOAT_LIT: {
+        int t = new_temp(ctx);
+        IRInst inst = mkinst(IR_CONST_FLOAT);
+        inst.dest = t;
+        /* bitcast double → int64_t so it fits in int_val */
+        double dval = n->float_lit.value;
+        memcpy(&inst.int_val, &dval, sizeof(dval));
+        emit(ctx, inst);
+        return t;
+    }
+
     case NODE_STR_LIT: {
         int t = new_temp(ctx);
         int str_idx = ir_intern_string(ctx->prog, n->str_lit.value);
@@ -190,7 +206,15 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
     case NODE_UNARY_EXPR: {
         int t1 = lower_expr(ctx, n->unary.operand);
         int t  = new_temp(ctx);
-        IRInst inst = mkinst(n->unary.op == TOK_MINUS ? IR_NEG : IR_NOT);
+        IROp uop;
+        if (n->unary.op == TOK_MINUS) {
+            uop = (n->unary.operand->type.kind == TYPE_FLOAT) ? IR_FNEG : IR_NEG;
+        } else if (n->unary.op == TOK_TILDE) {
+            uop = IR_BIT_NOT;
+        } else {
+            uop = IR_NOT;
+        }
+        IRInst inst = mkinst(uop);
         inst.dest = t;
         inst.src1 = t1;
         emit(ctx, inst);
@@ -201,7 +225,28 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
         int t1 = lower_expr(ctx, n->binary.left);
         int t2 = lower_expr(ctx, n->binary.right);
         int t  = new_temp(ctx);
-        IRInst inst = mkinst(binop_to_ir(n->binary.op));
+        IROp bop;
+        if (n->binary.left->type.kind == TYPE_STR && n->binary.op == TOK_PLUS) {
+            bop = IR_STR_CONCAT;
+        } else if (n->binary.left->type.kind == TYPE_FLOAT) {
+            /* float binary ops */
+            switch (n->binary.op) {
+            case TOK_PLUS:  bop = IR_FADD; break;
+            case TOK_MINUS: bop = IR_FSUB; break;
+            case TOK_STAR:  bop = IR_FMUL; break;
+            case TOK_SLASH: bop = IR_FDIV; break;
+            case TOK_EQ:    bop = IR_FCMP_EQ; break;
+            case TOK_NEQ:   bop = IR_FCMP_NE; break;
+            case TOK_LT:    bop = IR_FCMP_LT; break;
+            case TOK_GT:    bop = IR_FCMP_GT; break;
+            case TOK_LEQ:   bop = IR_FCMP_LE; break;
+            case TOK_GEQ:   bop = IR_FCMP_GE; break;
+            default:        bop = binop_to_ir(n->binary.op); break;
+            }
+        } else {
+            bop = binop_to_ir(n->binary.op);
+        }
+        IRInst inst = mkinst(bop);
         inst.dest = t;
         inst.src1 = t1;
         inst.src2 = t2;
@@ -218,16 +263,41 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
             emit(ctx, inst);
             return new_temp(ctx); /* dummy — exit never returns */
         }
-        /* built-in: len(array) */
+        /* built-in: len(array) or len(str) */
         if (strcmp(n->call.name, "len") == 0) {
             int tp = lower_expr(ctx, n->call.args[0]);
             int t  = new_temp(ctx);
-            IRInst inst = mkinst(IR_LOAD);
-            inst.dest    = t;
-            inst.src1    = tp;
-            inst.int_val = 0;
-            emit(ctx, inst);
+            if (n->call.args[0]->type.kind == TYPE_STR) {
+                IRInst inst = mkinst(IR_STRLEN);
+                inst.dest = t;
+                inst.src1 = tp;
+                emit(ctx, inst);
+            } else {
+                IRInst inst = mkinst(IR_LOAD);
+                inst.dest    = t;
+                inst.src1    = tp;
+                inst.int_val = 0;
+                emit(ctx, inst);
+            }
             return t;
+        }
+        /* built-in math: sqrt/sin/cos/floor/ceil */
+        {
+            IROp mop = (IROp)-1;
+            if (strcmp(n->call.name, "sqrt") == 0)  mop = IR_SQRT;
+            if (strcmp(n->call.name, "sin") == 0)   mop = IR_SIN;
+            if (strcmp(n->call.name, "cos") == 0)    mop = IR_COS;
+            if (strcmp(n->call.name, "floor") == 0) mop = IR_FLOOR;
+            if (strcmp(n->call.name, "ceil") == 0)  mop = IR_CEIL;
+            if ((int)mop != -1) {
+                int arg_t = lower_expr(ctx, n->call.args[0]);
+                int t = new_temp(ctx);
+                IRInst inst = mkinst(mop);
+                inst.dest = t;
+                inst.src1 = arg_t;
+                emit(ctx, inst);
+                return t;
+            }
         }
         /* struct constructor */
         if (n->type.kind == TYPE_STRUCT) {
@@ -307,6 +377,25 @@ static int lower_expr(LowerCtx *ctx, Node *n) {
     }
 
     case NODE_INDEX_EXPR: {
+        if (n->index.array->type.kind == TYPE_STR) {
+            /* string indexing: str[i] -> 1-char string */
+            int str_t = lower_expr(ctx, n->index.array);
+            int idx_t = lower_expr(ctx, n->index.idx);
+            /* alloca 8 bytes for result buffer (char + null) */
+            int buf_t = new_temp(ctx);
+            IRInst alloc = mkinst(IR_ALLOCA);
+            alloc.dest    = buf_t;
+            alloc.int_val = 8;
+            emit(ctx, alloc);
+            /* STR_INDEX writes char+null into *buf_t */
+            IRInst idx = mkinst(IR_STR_INDEX);
+            idx.dest = buf_t;
+            idx.src1 = str_t;
+            idx.src2 = idx_t;
+            emit(ctx, idx);
+            return buf_t;
+        }
+        /* array indexing */
         int arr_t = lower_expr(ctx, n->index.array);
         int idx_t = lower_expr(ctx, n->index.idx);
         /* byte_off = (idx + 1) * 8 */
@@ -584,6 +673,7 @@ static void lower_stmt(LowerCtx *ctx, Node *n) {
         IROp op;
         if (tk == TYPE_INT)       op = IR_PRINT_INT;
         else if (tk == TYPE_STR)  op = IR_PRINT_STR;
+        else if (tk == TYPE_FLOAT) op = IR_PRINT_FLOAT;
         else                      op = IR_PRINT_BOOL;
         IRInst pr = mkinst(op);
         pr.src1 = t;

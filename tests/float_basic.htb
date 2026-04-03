@@ -1,0 +1,35 @@
+# Test: basic float operations
+fn main() -> int:
+    let x: float = 3.14
+    let y: float = 2.0
+    print(x)
+
+    let sum: float = x + y
+    print(sum)
+
+    let diff: float = x - y
+    print(diff)
+
+    let prod: float = x * y
+    print(prod)
+
+    let quot: float = x / y
+    print(quot)
+
+    let neg: float = -x
+    print(neg)
+
+    if x > y:
+        print(1)
+    if y < x:
+        print(2)
+    if y <= y:
+        print(3)
+    if x >= x:
+        print(4)
+    if x == x:
+        print(5)
+    if x != y:
+        print(6)
+
+    return 0

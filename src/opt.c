@@ -21,12 +21,14 @@ static int canonical(int *copy_of, int t) {
 static int is_binary_foldable(IROp op) {
     return (op >= IR_ADD && op <= IR_MOD) ||
            (op >= IR_CMP_EQ && op <= IR_CMP_GE) ||
-           op == IR_AND || op == IR_OR;
+           op == IR_AND || op == IR_OR ||
+           op == IR_BIT_AND || op == IR_BIT_OR || op == IR_BIT_XOR ||
+           op == IR_SHL || op == IR_SHR;
 }
 
 /* Check if an opcode is a unary op. */
 static int is_unary_foldable(IROp op) {
-    return op == IR_NEG || op == IR_NOT;
+    return op == IR_NEG || op == IR_NOT || op == IR_BIT_NOT;
 }
 
 /* Try to fold a binary op on two known constants. */
@@ -45,6 +47,11 @@ static int try_fold_binary(IROp op, int64_t a, int64_t b, int64_t *result) {
     case IR_CMP_GE: *result = (a >= b); return 1;
     case IR_AND:    *result = a & b; return 1;
     case IR_OR:     *result = a | b; return 1;
+    case IR_BIT_AND: *result = a & b; return 1;
+    case IR_BIT_OR:  *result = a | b; return 1;
+    case IR_BIT_XOR: *result = a ^ b; return 1;
+    case IR_SHL:    *result = a << b; return 1;
+    case IR_SHR:    *result = a >> b; return 1;
     default:        return 0;
     }
 }
@@ -112,6 +119,9 @@ void opt_fold_propagate(IRFunc *fn) {
                 if (inst->op == IR_NEG) {
                     result = -a;
                     inst->op = IR_CONST_INT;
+                } else if (inst->op == IR_BIT_NOT) {
+                    result = ~a;
+                    inst->op = IR_CONST_INT;
                 } else { /* IR_NOT */
                     result = a ^ 1;
                     inst->op = IR_CONST_BOOL;
@@ -166,7 +176,8 @@ void opt_fold_propagate(IRFunc *fn) {
                define a dest (like ADD, LOAD, CALL), clear any stale mapping. */
             if (inst->dest >= 0 &&
                 inst->op != IR_CONST_INT && inst->op != IR_CONST_BOOL &&
-                inst->op != IR_CONST_STR && inst->op != IR_COPY) {
+                inst->op != IR_CONST_STR && inst->op != IR_CONST_FLOAT &&
+                inst->op != IR_COPY) {
                 consts[inst->dest].known = 0;
                 copy_of[inst->dest] = -1;
             }
@@ -190,6 +201,7 @@ static int is_terminator(IROp op) {
 static int has_side_effect(IROp op) {
     return op == IR_STORE || op == IR_CALL ||
            op == IR_PRINT_INT || op == IR_PRINT_STR || op == IR_PRINT_BOOL ||
+           op == IR_PRINT_FLOAT || op == IR_STR_CONCAT || op == IR_STR_INDEX ||
            op == IR_BRANCH || op == IR_JUMP || op == IR_RET || op == IR_EXIT ||
            op == IR_PARAM;
 }

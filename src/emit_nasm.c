@@ -149,6 +149,44 @@ static void emit_inst(EmitCtx *e, IRInst *inst, IRFunc *fn) {
         store_temp(e, "rax", inst->dest);
         break;
 
+    case IR_BIT_AND:
+        load_temp(e, "rax", inst->src1);
+        fprintf(e->out, "    and rax, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_BIT_OR:
+        load_temp(e, "rax", inst->src1);
+        fprintf(e->out, "    or rax, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_BIT_XOR:
+        load_temp(e, "rax", inst->src1);
+        fprintf(e->out, "    xor rax, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_BIT_NOT:
+        load_temp(e, "rax", inst->src1);
+        em(e, "    not rax");
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_SHL:
+        load_temp(e, "rax", inst->src1);
+        load_temp(e, "rcx", inst->src2);
+        em(e, "    shl rax, cl");
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_SHR:
+        load_temp(e, "rax", inst->src1);
+        load_temp(e, "rcx", inst->src2);
+        em(e, "    sar rax, cl");
+        store_temp(e, "rax", inst->dest);
+        break;
+
     case IR_ALLOCA: {
         /* Allocate bytes in the alloca region below temps */
         e->alloca_offset += (int)inst->int_val;
@@ -262,10 +300,187 @@ static void emit_inst(EmitCtx *e, IRInst *inst, IRFunc *fn) {
         em(e, "    ret");
         break;
 
+    case IR_CONST_FLOAT:
+        em(e, "    mov rax, %ld", (long)inst->int_val);
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_FADD:
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    addsd xmm0, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_FSUB:
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    subsd xmm0, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_FMUL:
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    mulsd xmm0, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_FDIV:
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    divsd xmm0, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_FNEG:
+        load_temp(e, "rax", inst->src1);
+        em(e, "    btc rax, 63");
+        store_temp(e, "rax", inst->dest);
+        break;
+
+    case IR_FCMP_EQ: case IR_FCMP_NE: case IR_FCMP_LT:
+    case IR_FCMP_GT: case IR_FCMP_LE: case IR_FCMP_GE: {
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    ucomisd xmm0, [rbp - %d]\n", (inst->src2 + 1) * 8);
+        const char *setcc;
+        switch (inst->op) {
+        case IR_FCMP_EQ: setcc = "sete";  break;
+        case IR_FCMP_NE: setcc = "setne"; break;
+        case IR_FCMP_LT: setcc = "setb";  break;
+        case IR_FCMP_GT: setcc = "seta";  break;
+        case IR_FCMP_LE: setcc = "setbe"; break;
+        case IR_FCMP_GE: setcc = "setae"; break;
+        default: setcc = "sete"; break;
+        }
+        em(e, "    %s al", setcc);
+        em(e, "    movzx rax, al");
+        store_temp(e, "rax", inst->dest);
+        break;
+    }
+
+    case IR_PRINT_FLOAT:
+        /* Load bitcast int64 into xmm0 for printf %f */
+        load_temp(e, "rax", inst->src1);
+        fprintf(e->out, "    mov [rbp - %d], rax\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    movsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        em(e, "    lea rdi, [rel _fmt_float]");
+        em(e, "    mov eax, 1");
+        em(e, "    call printf");
+        break;
+
+    case IR_STRLEN: {
+        int lbl = new_label(e);
+        load_temp(e, "rdi", inst->src1);
+        em(e, "    xor rax, rax");
+        em(e, ".Lsl_%d:", lbl);
+        em(e, "    cmp byte [rdi], 0");
+        em(e, "    je .Lsld_%d", lbl);
+        em(e, "    inc rdi");
+        em(e, "    inc rax");
+        em(e, "    jmp .Lsl_%d", lbl);
+        em(e, ".Lsld_%d:", lbl);
+        store_temp(e, "rax", inst->dest);
+        break;
+    }
+
+    case IR_STR_INDEX: {
+        /* str[idx] -> 1-char string in alloca buffer */
+        load_temp(e, "rax", inst->src1);   /* str ptr */
+        load_temp(e, "rcx", inst->src2);   /* idx */
+        em(e, "    add rax, rcx");
+        em(e, "    movzx edx, byte [rax]");
+        load_temp(e, "r11", inst->dest);   /* buf ptr from alloca */
+        em(e, "    mov byte [r11], dl");
+        em(e, "    mov byte [r11 + 1], 0");
+        break;
+    }
+
+    case IR_STR_CONCAT: {
+        int lbl1 = new_label(e);
+        int lbl2 = new_label(e);
+        em(e, "    push rbx");
+        em(e, "    push r12");
+        em(e, "    push r13");
+        em(e, "    push r14");
+        em(e, "    sub rsp, 8");
+        load_temp(e, "r12", inst->src1);   /* r12 = s1 */
+        load_temp(e, "r13", inst->src2);   /* r13 = s2 */
+        /* inline strlen(s1) -> rbx */
+        em(e, "    mov rdi, r12");
+        em(e, "    xor rax, rax");
+        em(e, ".Lsl1_%d:", lbl1);
+        em(e, "    cmp byte [rdi], 0");
+        em(e, "    je .Lsl1d_%d", lbl1);
+        em(e, "    inc rdi");
+        em(e, "    inc rax");
+        em(e, "    jmp .Lsl1_%d", lbl1);
+        em(e, ".Lsl1d_%d:", lbl1);
+        em(e, "    mov rbx, rax");
+        /* inline strlen(s2) -> r14 */
+        em(e, "    mov rdi, r13");
+        em(e, "    xor rax, rax");
+        em(e, ".Lsl2_%d:", lbl2);
+        em(e, "    cmp byte [rdi], 0");
+        em(e, "    je .Lsl2d_%d", lbl2);
+        em(e, "    inc rdi");
+        em(e, "    inc rax");
+        em(e, "    jmp .Lsl2_%d", lbl2);
+        em(e, ".Lsl2d_%d:", lbl2);
+        em(e, "    mov r14, rax");
+        /* malloc(len1 + len2 + 1) */
+        em(e, "    mov rdi, rbx");
+        em(e, "    add rdi, r14");
+        em(e, "    inc rdi");
+        em(e, "    call malloc");
+        /* copy s1 via rep movsb */
+        em(e, "    mov rdi, rax");
+        em(e, "    mov rsi, r12");
+        em(e, "    mov rcx, rbx");
+        em(e, "    mov r12, rax");
+        em(e, "    rep movsb");
+        /* copy s2 + null */
+        em(e, "    mov rsi, r13");
+        em(e, "    mov rcx, r14");
+        em(e, "    inc rcx");
+        em(e, "    rep movsb");
+        em(e, "    mov rax, r12");
+        em(e, "    add rsp, 8");
+        em(e, "    pop r14");
+        em(e, "    pop r13");
+        em(e, "    pop r12");
+        em(e, "    pop rbx");
+        store_temp(e, "rax", inst->dest);
+        break;
+    }
+
     case IR_EXIT:
         load_temp(e, "rdi", inst->src1);
         em(e, "    mov rax, 60");
         em(e, "    syscall");
+        break;
+
+    case IR_SQRT:
+        fprintf(e->out, "    sqrtsd xmm0, [rbp - %d]\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_SIN:
+        fprintf(e->out, "    fld qword [rbp - %d]\n", (inst->src1 + 1) * 8);
+        em(e, "    fsin");
+        fprintf(e->out, "    fstp qword [rbp - %d]\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_COS:
+        fprintf(e->out, "    fld qword [rbp - %d]\n", (inst->src1 + 1) * 8);
+        em(e, "    fcos");
+        fprintf(e->out, "    fstp qword [rbp - %d]\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_FLOOR:
+        fprintf(e->out, "    roundsd xmm0, [rbp - %d], 0x09\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
+        break;
+
+    case IR_CEIL:
+        fprintf(e->out, "    roundsd xmm0, [rbp - %d], 0x0A\n", (inst->src1 + 1) * 8);
+        fprintf(e->out, "    movsd [rbp - %d], xmm0\n", (inst->dest + 1) * 8);
         break;
     }
 }
@@ -357,6 +572,7 @@ void emit_nasm(IRProg *prog, const char *output_path) {
     em(&e, "section .data");
     em(&e, "    _fmt_int  db \"%%ld\", 10, 0");
     em(&e, "    _fmt_str  db \"%%s\", 10, 0");
+    em(&e, "    _fmt_float db \"%%f\", 10, 0");
     em(&e, "    _bool_true  db \"true\", 0");
     em(&e, "    _bool_false db \"false\", 0");
     for (int i = 0; i < prog->string_count; i++) {
@@ -370,6 +586,7 @@ void emit_nasm(IRProg *prog, const char *output_path) {
     em(&e, "section .text");
     em(&e, "    global main");
     em(&e, "    extern printf");
+    em(&e, "    extern malloc");
     em(&e, "");
 
     /* emit functions */

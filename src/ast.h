@@ -13,6 +13,7 @@
 typedef enum {
     TYPE_VOID,
     TYPE_INT,
+    TYPE_FLOAT,
     TYPE_STR,
     TYPE_BOOL,
     TYPE_ARRAY,
@@ -67,6 +68,7 @@ typedef enum {
     NODE_BINARY_EXPR,
     NODE_UNARY_EXPR,
     NODE_INT_LIT,
+    NODE_FLOAT_LIT,
     NODE_STR_LIT,
     NODE_BOOL_LIT,
     NODE_IDENT,
@@ -114,6 +116,7 @@ static inline const char *type_name(HtbType t) {
     static char buf[256];
     switch (t.kind) {
         case TYPE_INT:   return "int";
+        case TYPE_FLOAT: return "float";
         case TYPE_STR:   return "str";
         case TYPE_BOOL:  return "bool";
         case TYPE_VOID:  return "void";
@@ -190,6 +193,9 @@ struct Node {
 
         /* NODE_INT_LIT */
         struct { int64_t value; } int_lit;
+
+        /* NODE_FLOAT_LIT */
+        struct { double value; } float_lit;
 
         /* NODE_STR_LIT */
         struct { char *value; } str_lit;

@@ -65,7 +65,8 @@ static const Keyword keywords[] = {
     {"false",    TOK_FALSE},    {"and",      TOK_AND},
     {"or",       TOK_OR},       {"not",      TOK_NOT},
     {"int",      TOK_INT_TYPE}, {"str",      TOK_STR_TYPE},
-    {"bool",     TOK_BOOL_TYPE},{"struct",   TOK_STRUCT},
+    {"bool",     TOK_BOOL_TYPE},{"float",    TOK_FLOAT_TYPE},
+    {"struct",   TOK_STRUCT},
     {"import",   TOK_IMPORT},
     {NULL, 0}
 };
@@ -97,10 +98,19 @@ static void scan_token(Lexer *l) {
         return;
     }
 
-    /* integer literal */
+    /* integer or float literal */
     if (isdigit(c)) {
         int start = l->pos;
         while (isdigit(peek(l))) advance(l);
+        /* check for decimal point → float literal */
+        if (peek(l) == '.' && l->pos + 1 < l->len && isdigit(l->src[l->pos + 1])) {
+            advance(l);  /* consume '.' */
+            while (isdigit(peek(l))) advance(l);
+            char *val = str_ndup(l->src + start, l->pos - start);
+            push_tok(l, TOK_FLOAT_LIT, val);
+            free(val);
+            return;
+        }
         char *val = str_ndup(l->src + start, l->pos - start);
         push_tok(l, TOK_INT_LIT, val);
         free(val);
@@ -140,6 +150,14 @@ static void scan_token(Lexer *l) {
         advance(l); advance(l);
         push_tok(l, TOK_NEQ, NULL); return;
     }
+    if (c == '<' && l->pos + 1 < l->len && l->src[l->pos + 1] == '<') {
+        advance(l); advance(l);
+        push_tok(l, TOK_SHL, NULL); return;
+    }
+    if (c == '>' && l->pos + 1 < l->len && l->src[l->pos + 1] == '>') {
+        advance(l); advance(l);
+        push_tok(l, TOK_SHR, NULL); return;
+    }
     if (c == '<' && l->pos + 1 < l->len && l->src[l->pos + 1] == '=') {
         advance(l); advance(l);
         push_tok(l, TOK_LEQ, NULL); return;
@@ -167,6 +185,10 @@ static void scan_token(Lexer *l) {
         case ':': push_tok(l, TOK_COLON, NULL);    break;
         case ',': push_tok(l, TOK_COMMA, NULL);    break;
         case '.': push_tok(l, TOK_DOT, NULL);      break;
+        case '&': push_tok(l, TOK_AMP, NULL);      break;
+        case '|': push_tok(l, TOK_PIPE, NULL);     break;
+        case '^': push_tok(l, TOK_CARET, NULL);    break;
+        case '~': push_tok(l, TOK_TILDE, NULL);    break;
         default:
             error_add(l->errors, l->line, "unexpected character: '%c'", c);
     }
@@ -280,9 +302,11 @@ const char *token_name(TokenType t) {
         case TOK_INT_TYPE:  return "int";
         case TOK_STR_TYPE:  return "str";
         case TOK_BOOL_TYPE: return "bool";
+        case TOK_FLOAT_TYPE: return "float";
         case TOK_IDENT:     return "IDENT";
         case TOK_INT_LIT:   return "INT";
         case TOK_STR_LIT:   return "STRING";
+        case TOK_FLOAT_LIT: return "FLOAT";
         case TOK_PLUS:      return "+";
         case TOK_MINUS:     return "-";
         case TOK_STAR:      return "*";
@@ -295,6 +319,12 @@ const char *token_name(TokenType t) {
         case TOK_LEQ:       return "<=";
         case TOK_GEQ:       return ">=";
         case TOK_ASSIGN:    return "=";
+        case TOK_AMP:       return "&";
+        case TOK_PIPE:      return "|";
+        case TOK_CARET:     return "^";
+        case TOK_TILDE:     return "~";
+        case TOK_SHL:       return "<<";
+        case TOK_SHR:       return ">>";
         case TOK_LPAREN:    return "(";
         case TOK_RPAREN:    return ")";
         case TOK_LBRACKET:  return "[";

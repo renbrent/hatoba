@@ -66,6 +66,7 @@ static Node *parse_block(Parser *p);
 static HtbType parse_type(Parser *p) {
     HtbType base;
     if (match_tok(p, TOK_INT_TYPE))       base = make_type(TYPE_INT);
+    else if (match_tok(p, TOK_FLOAT_TYPE)) base = make_type(TYPE_FLOAT);
     else if (match_tok(p, TOK_STR_TYPE))  base = make_type(TYPE_STR);
     else if (match_tok(p, TOK_BOOL_TYPE)) base = make_type(TYPE_BOOL);
     else if (at(p, TOK_IDENT)) {
@@ -101,6 +102,14 @@ static Node *parse_primary(Parser *p) {
         Token *t = eat(p, TOK_INT_LIT);
         Node *n = new_node(NODE_INT_LIT, line);
         n->int_lit.value = atoll(t->value);
+        return n;
+    }
+
+    /* float literal */
+    if (at(p, TOK_FLOAT_LIT)) {
+        Token *t = eat(p, TOK_FLOAT_LIT);
+        Node *n = new_node(NODE_FLOAT_LIT, line);
+        n->float_lit.value = strtod(t->value, NULL);
         return n;
     }
 
@@ -242,10 +251,10 @@ static Node *parse_postfix(Parser *p) {
     return base;
 }
 
-/* unary: ('-' | 'not') unary | postfix */
+/* unary: ('-' | 'not' | '~') unary | postfix */
 static Node *parse_unary(Parser *p) {
     int line = cur(p)->line;
-    if (at(p, TOK_MINUS) || at(p, TOK_NOT)) {
+    if (at(p, TOK_MINUS) || at(p, TOK_NOT) || at(p, TOK_TILDE)) {
         int op = cur(p)->type;
         p->pos++;
         Node *n = new_node(NODE_UNARY_EXPR, line);
@@ -288,9 +297,25 @@ static Node *parse_addition(Parser *p) {
     return left;
 }
 
-/* comparison: addition (('==' | '!=' | '<' | '>' | '<=' | '>=') addition)? */
-static Node *parse_comparison(Parser *p) {
+/* shift: addition (('<<' | '>>') addition)* */
+static Node *parse_shift(Parser *p) {
     Node *left = parse_addition(p);
+    while (at(p, TOK_SHL) || at(p, TOK_SHR)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_addition(p);
+        left = n;
+    }
+    return left;
+}
+
+/* comparison: shift (('==' | '!=' | '<' | '>' | '<=' | '>=') shift)? */
+static Node *parse_comparison(Parser *p) {
+    Node *left = parse_shift(p);
     if (at(p, TOK_EQ) || at(p, TOK_NEQ) ||
         at(p, TOK_LT) || at(p, TOK_GT)  ||
         at(p, TOK_LEQ)|| at(p, TOK_GEQ)) {
@@ -300,16 +325,16 @@ static Node *parse_comparison(Parser *p) {
         Node *n  = new_node(NODE_BINARY_EXPR, line);
         n->binary.op    = op;
         n->binary.left  = left;
-        n->binary.right = parse_addition(p);
+        n->binary.right = parse_shift(p);
         return n;
     }
     return left;
 }
 
-/* expr: comparison (('and' | 'or') comparison)* */
-static Node *parse_expr(Parser *p) {
+/* bitand: comparison ('&' comparison)* */
+static Node *parse_bitand(Parser *p) {
     Node *left = parse_comparison(p);
-    while (at(p, TOK_AND) || at(p, TOK_OR)) {
+    while (at(p, TOK_AMP)) {
         int op = cur(p)->type;
         int line = cur(p)->line;
         p->pos++;
@@ -317,6 +342,54 @@ static Node *parse_expr(Parser *p) {
         n->binary.op    = op;
         n->binary.left  = left;
         n->binary.right = parse_comparison(p);
+        left = n;
+    }
+    return left;
+}
+
+/* bitxor: bitand ('^' bitand)* */
+static Node *parse_bitxor(Parser *p) {
+    Node *left = parse_bitand(p);
+    while (at(p, TOK_CARET)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_bitand(p);
+        left = n;
+    }
+    return left;
+}
+
+/* bitor: bitxor ('|' bitxor)* */
+static Node *parse_bitor(Parser *p) {
+    Node *left = parse_bitxor(p);
+    while (at(p, TOK_PIPE)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_bitxor(p);
+        left = n;
+    }
+    return left;
+}
+
+/* expr: bitor (('and' | 'or') bitor)* */
+static Node *parse_expr(Parser *p) {
+    Node *left = parse_bitor(p);
+    while (at(p, TOK_AND) || at(p, TOK_OR)) {
+        int op = cur(p)->type;
+        int line = cur(p)->line;
+        p->pos++;
+        Node *n  = new_node(NODE_BINARY_EXPR, line);
+        n->binary.op    = op;
+        n->binary.left  = left;
+        n->binary.right = parse_bitor(p);
         left = n;
     }
     return left;
